@@ -1,0 +1,35 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <meta name="theme-color" content="#0a1116">
+    <title>Safety Workflow | VigilantAI</title>
+    <link rel="stylesheet" href="/style.css">
+    <script src="/app.js" defer></script>
+</head>
+<body data-page="workflow">
+    <div class="app-shell">
+        <aside class="side-rail">
+            <a class="brand" href="/" aria-label="VigilantAI overview"><span class="brand-mark">V</span><span class="brand-copy"><strong>VigilantAI</strong><small>WORKPLACE SAFETY</small></span></a>
+            <nav class="primary-nav" aria-label="Main navigation">
+                <a href="/" data-route="home"><span>Overview</span></a><a href="/upload" data-route="upload"><span>Upload media</span></a><a href="/workflow" data-route="workflow"><span>Safety workflow</span></a><a href="/results" data-route="results"><span>Results</span></a><a href="/analytics" data-route="analytics"><span>Analytics</span></a>
+            </nav>
+            <div class="rail-footer"><span class="status-dot"></span><span id="railStatus">Checking system</span></div>
+        </aside>
+        <main class="page-main">
+            <header class="page-head"><div><p class="kicker">PROCESS PIPELINE</p><h1>Safety workflow</h1><p class="page-summary">A transparent view of what runs today and what requires a model.</p></div><div class="system-pill" id="systemStatus" data-state="checking">Checking model status</div></header>
+            <section id="workflowDetail" class="panel workflow-detail" hidden></section>
+            <section class="workflow-list" aria-label="Processing steps">
+                <article class="workflow-step"><span class="step-index">01</span><div><h2>Media upload</h2><p>Receive an image or video and stream it to local storage with a generated filename.</p></div><span class="state-tag state-available">Implemented</span></article>
+                <article class="workflow-step"><span class="step-index">02</span><div><h2>File validation and decoding</h2><p>Enforce the 50 MB limit, verify image content with Pillow, or decode a video frame with OpenCV.</p></div><span class="state-tag state-available">Implemented</span></article>
+                <article class="workflow-step"><span class="step-index">03</span><div><h2>YOLOv8 PPE inference</h2><p id="inferenceStatus">No compatible PPE-trained model is configured. No detections are produced.</p></div><span id="inferenceTag" class="state-tag state-unavailable">Unavailable</span></article>
+                <article class="workflow-step"><span class="step-index">04</span><div><h2>Safety-rule evaluation</h2><p>Rules and compliance outcomes are not calculated until real model detections are available.</p></div><span class="state-tag state-pending">Not run</span></article>
+                <article class="workflow-step"><span class="step-index">05</span><div><h2>History and analytics</h2><p>Analysis attempts are stored in SQLite. Analytics include only records with completed inference.</p></div><span class="state-tag state-available">Implemented</span></article>
+            </section>
+            <section class="panel workflow-note"><p class="kicker">NO LIVE CAMERAS</p><p>This application processes files explicitly uploaded by a user. It does not monitor CCTV or workplace feeds.</p></section>
+            <footer class="page-footer">Workflow states are based on actual API records when an analysis ID is opened.</footer>
+        </main>
+    </div>
+</body>
+</html>
