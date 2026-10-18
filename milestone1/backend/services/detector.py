@@ -207,9 +207,11 @@ def run_ppe_inference(media_path: Path, media_type: str) -> dict:
 
     try:
         with _inference_lock:
+            conf_threshold = float(os.getenv("DETECTOR_CONF_THRESHOLD", "0.25"))
+            frame_interval = int(os.getenv("VIDEO_FRAME_INTERVAL", "5"))
             results = model.predict(
                 source=str(media_path),
-                conf=0.25,
+                conf=conf_threshold,
                 classes=list(_selected_class_ids),
                 stream=media_type == "video",
                 verbose=False,
@@ -218,6 +220,11 @@ def run_ppe_inference(media_path: Path, media_type: str) -> dict:
             annotation_result = None
             annotated_frames = []
             for frame_index, result in enumerate(results):
+                # Apply frame sampling for video to reduce processing load
+                if media_type == "video":
+                    frame_interval = int(os.getenv("VIDEO_FRAME_INTERVAL", "5"))
+                    if frame_interval > 1 and (frame_index % frame_interval) != 0:
+                        continue
                 if media_type == "image":
                     annotation_result = result
                 names = _name_mapping(result.names)
@@ -275,6 +282,10 @@ def run_ppe_inference(media_path: Path, media_type: str) -> dict:
                 writer.write(frame_img)
             if writer is not None:
                 writer.release()
+            # Verify that the video file was created
+            if not out_path.is_file():
+                logger.warning("Annotated video file was not created.")
+                annotated_filename = None
         # If no annotated output could be created, keep filename as None
     except Exception:
         logger.exception("Could not generate annotated output")

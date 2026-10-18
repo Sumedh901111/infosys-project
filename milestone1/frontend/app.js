@@ -551,15 +551,24 @@ async function initResultsPage() {
 
                 const annotatedCell = makeElement("td", "annotated-cell");
                 if (record.annotated_filename) {
-                    const annotatedLink = makeElement("a", "", "Open annotated image");
+                    const annotatedLink = makeElement("a", "", "Open annotated media");
                     annotatedLink.href = `/api/results/${encodeURIComponent(record.analysis_id)}/annotated`;
                     annotatedLink.target = "_blank";
                     annotatedLink.rel = "noopener";
-                    const annotatedImage = makeElement("img", "annotated-thumb");
-                    annotatedImage.src = annotatedLink.href;
-                    annotatedImage.alt = `PPE detections annotated for ${record.original_filename}`;
-                    annotatedImage.loading = "lazy";
-                    annotatedLink.replaceChildren(annotatedImage);
+                    if (record.media_type === "video") {
+                        const videoThumb = makeElement("video", "annotated-thumb");
+                        videoThumb.src = annotatedLink.href;
+                        videoThumb.controls = false;
+                        videoThumb.muted = true;
+                        videoThumb.style.maxWidth = "100px";
+                        annotatedLink.replaceChildren(videoThumb);
+                    } else {
+                        const annotatedImage = makeElement("img", "annotated-thumb");
+                        annotatedImage.src = annotatedLink.href;
+                        annotatedImage.alt = `PPE detections annotated for ${record.original_filename}`;
+                        annotatedImage.loading = "lazy";
+                        annotatedLink.replaceChildren(annotatedImage);
+                    }
                     annotatedCell.append(annotatedLink);
                 } else {
                     annotatedCell.textContent = "Not generated";
@@ -653,25 +662,38 @@ async function initAnalysisDetailPage() {
             detectionEmpty.textContent = "Inference completed, but no configured classes were detected.";
             detectionEmpty.hidden = false;
         } else {
-            detectionList.replaceChildren(...detections.map((detection) => {
-                const item = makeElement("li", "detail-detection");
-                const confidence = Number(detection.confidence);
-                const confidenceText = Number.isFinite(confidence)
-                    ? `${(confidence * 100).toFixed(1)}%`
-                    : "Unavailable";
-                const coordinates = Array.isArray(detection.bbox_xyxy)
-                    ? detection.bbox_xyxy.map((value) => Number(value).toFixed(2)).join(", ")
-                    : "Unavailable";
-                item.append(
-                    makeElement("strong", "", detection.class_name || "Unlabeled class"),
-                    makeElement("span", "", `Confidence ${confidenceText}`),
-                    makeElement("span", "", `Bounding box [x1, y1, x2, y2]: ${coordinates}`),
+            if (record.media_type === "video") {
+                // Summarize video detections: total count and unique people
+                const totalDet = detections.length;
+                const uniquePeople = new Set(
+                    detections
+                        .filter(d => String(d.class_name || "").toLowerCase() === "person")
+                        .map(d => (d.bbox_xyxy || []).join(","))
+                ).size;
+                detectionList.replaceChildren(
+                    makeElement("li", "", `Detections: ${totalDet}, Unique people: ${uniquePeople}`)
                 );
-                if (detection.frame_index !== undefined) {
-                    item.append(makeElement("span", "", `Video frame ${detection.frame_index}`));
-                }
-                return item;
-            }));
+            } else {
+                detectionList.replaceChildren(...detections.map((detection) => {
+                    const item = makeElement("li", "detail-detection");
+                    const confidence = Number(detection.confidence);
+                    const confidenceText = Number.isFinite(confidence)
+                        ? `${(confidence * 100).toFixed(1)}%`
+                        : "Unavailable";
+                    const coordinates = Array.isArray(detection.bbox_xyxy)
+                        ? detection.bbox_xyxy.map((value) => Number(value).toFixed(2)).join(", ")
+                        : "Unavailable";
+                    item.append(
+                        makeElement("strong", "", detection.class_name || "Unlabeled class"),
+                        makeElement("span", "", `Confidence ${confidenceText}`),
+                        makeElement("span", "", `Bounding box [x1, y1, x2, y2]: ${coordinates}`),
+                    );
+                    if (detection.frame_index !== undefined) {
+                        item.append(makeElement("span", "", `Video frame ${detection.frame_index}`));
+                    }
+                    return item;
+                }));
+            }
             detectionList.hidden = false;
         }
 
