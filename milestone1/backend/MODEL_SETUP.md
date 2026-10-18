@@ -26,4 +26,26 @@ At least one selected label must contain a recognized PPE term; selecting only a
 
 Each returned detection contains `class_id`, `class_name`, `confidence` (0 to 1), and pixel-space `bbox_xyxy` coordinates. Video inference streams decoded model results rather than retaining all frames. Successful image inference also saves a generated annotated JPEG, which is shown in Results. Successful inference may legitimately return zero detections. Analysis is marked completed only after model loading, class validation, and inference all succeed.
 
-No safety-rule evaluation or violation labels are currently configured. The detector does not set `violation`; do not interpret missing PPE or compliance from raw detections until project-specific safety rules are defined and tested. Annotated output generation is also not implemented.
+## Person-level PPE scoring
+
+The current rule defaults are assumptions for a generic site, not a substitute for the employer's written PPE policy:
+
+- Required items: `helmet,vest` (`VIGILANTAI_REQUIRED_PPE`)
+- Minimum PPE evidence confidence: `0.70` (`VIGILANTAI_PPE_CONFIDENCE`)
+- Minimum person-box confidence: `0.40` (`VIGILANTAI_PERSON_CONFIDENCE`)
+- Default item weights: equal weights; override with a JSON object in `VIGILANTAI_PPE_WEIGHTS`, for example `{"helmet": 2, "vest": 1}`
+
+For each image, a PPE item's box center must fall inside exactly one qualifying `Person` box. If it falls inside zero or multiple person boxes, it is left unassigned. The system scores only configured items with unambiguous, above-threshold evidence: a positive PPE class means present, and an explicit matching class such as `no_helmet` means missing. Both signals together are conflicting evidence. An absent detection, a low-confidence detection, and the general `none` class do not prove a violation.
+
+The score is `100 * sum(weights for present required items) / sum(weights for all required items)`. A score is withheld unless every configured item has either positive or explicit negative evidence. Risk bands are `low` (90-100), `moderate` (70-89.9), and `high` (0-69.9); these are triage labels for this formula, not a legal compliance certification. Explicit missing-item flags are model-indicated rule results, not independent human confirmation. No worker identity or tracking is performed. Person-level scoring is therefore unavailable for videos; their model detections remain available without person scores.
+
+Set configuration in the same terminal before starting FastAPI:
+
+```bash
+export VIGILANTAI_REQUIRED_PPE="helmet,vest"
+export VIGILANTAI_PPE_CONFIDENCE="0.70"
+export VIGILANTAI_PERSON_CONFIDENCE="0.40"
+export VIGILANTAI_PPE_WEIGHTS='{"helmet": 1, "vest": 1}'
+```
+
+The assessment is stored once on the analysis record. Existing records are migrated with a nullable assessment field and are not retroactively scored. Analytics counts only saved assessments and exposes score samples, trends, risk bands, and explicit negative-class evidence separately from raw detections.

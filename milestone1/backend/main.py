@@ -1,9 +1,10 @@
 
 from pathlib import Path
 from datetime import date
+import logging
 from uuid import uuid4
 
-from fastapi import FastAPI, File, HTTPException, Query, UploadFile
+from fastapi import FastAPI, File, HTTPException, Query, Request, UploadFile
 from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 from starlette.concurrency import run_in_threadpool
@@ -22,6 +23,11 @@ from backend.services.detector import (
     run_ppe_inference,
 )
 from backend.services.file_validation import save_validated_upload
+from backend.services.safety_rules import (
+    SafetyRuleConfigurationError,
+    evaluate_safety,
+    load_rule_config,
+)
 
 app = FastAPI(title="VigilantAI Workplace Safety")
 
@@ -30,6 +36,26 @@ FRONTEND_DIR = BASE_DIR / "frontend"
 UPLOAD_DIR = BASE_DIR / "uploads"
 UPLOAD_DIR.mkdir(parents=True, exist_ok=True)
 initialize_database()
+logger = logging.getLogger(__name__)
+
+
+@app.middleware("http")
+async def prevent_frontend_cache(request: Request, call_next):
+    response = await call_next(request)
+    path = request.url.path
+    if path in {
+        "/",
+        "/upload",
+        "/workflow",
+        "/results",
+        "/analytics",
+        "/analysis-detail",
+        "/style.css",
+        "/app.js",
+    } or path.startswith("/analysis/"):
+        response.headers["Cache-Control"] = "no-store, no-cache, must-revalidate, max-age=0"
+        response.headers["Pragma"] = "no-cache"
+    return response
 
 
 @app.get("/api/health")
@@ -86,6 +112,25 @@ async def analyze_media(file: UploadFile = File(...)):
 
     detections = inference["detections"]
     annotated_filename = inference["annotated_filename"]
+    try:
+        safety_assessment = evaluate_safety(detections, saved["media_type"])
+    except SafetyRuleConfigurationError as error:
+        safety_assessment = {
+            "status": "failed",
+            "rules_configured": False,
+            "person_assessments": [],
+            "violation_details": [],
+            "message": str(error),
+        }
+    except Exception:
+        logger.exception("Safety-rule evaluation failed for a completed inference")
+        safety_assessment = {
+            "status": "failed",
+            "rules_configured": False,
+            "person_assessments": [],
+            "violation_details": [],
+            "message": "Safety-rule evaluation failed. The saved model inference remains available.",
+        }
     record = create_analysis(
         {
             "analysis_id": analysis_id,
@@ -96,6 +141,7 @@ async def analyze_media(file: UploadFile = File(...)):
             "status": "completed",
             "detections": detections,
             "annotated_filename": annotated_filename,
+            "safety_assessment": safety_assessment,
         }
     )
     return {
@@ -105,6 +151,7 @@ async def analyze_media(file: UploadFile = File(...)):
         "media_type": record["media_type"],
         "size_bytes": record["size_bytes"],
         "detections": record["detections"],
+        "safety_assessment": record["safety_assessment"],
         "annotated_url": (
             f"/api/results/{record['analysis_id']}/annotated"
             if record["annotated_filename"]
@@ -152,7 +199,7 @@ def result_detail(analysis_id: str):
 
 
 @app.get("/api/results/{analysis_id}/annotated")
-def annotated_result(analysis_id: str):
+def annotated_result(analysis_id: str, download: bool = False):
     record = get_analysis(analysis_id)
     if record is None or not record["annotated_filename"]:
         raise HTTPException(status_code=404, detail="Annotated output not found.")
@@ -163,12 +210,51 @@ def annotated_result(analysis_id: str):
     annotated_path = ANNOTATED_DIR / filename
     if not annotated_path.is_file():
         raise HTTPException(status_code=404, detail="Annotated output not found.")
-    return FileResponse(annotated_path, media_type="image/jpeg")
+    return FileResponse(
+        annotated_path,
+        media_type="image/jpeg",
+        filename=filename if download else None,
+    )
 
 
 @app.get("/api/analytics")
-def analytics():
-    return analytics_summary()
+def analytics(
+    start_date: str | None = Query(None, pattern=r"^\d{4}-\d{2}-\d{2}$"),
+    end_date: str | None = Query(None, pattern=r"^\d{4}-\d{2}-\d{2}$"),
+    media_type: str | None = Query(None, pattern="^(image|video)$"),
+    status: str | None = None,
+    detection_class: str | None = None,
+):
+    allowed_statuses = {None, "completed", "failed", "processing", "pending", "queued"}
+    if status not in allowed_statuses:
+        raise HTTPException(status_code=400, detail="Unsupported analysis status filter.")
+
+    try:
+        parsed_start = date.fromisoformat(start_date) if start_date else None
+        parsed_end = date.fromisoformat(end_date) if end_date else None
+    except ValueError as error:
+        raise HTTPException(status_code=400, detail="Dates must be valid YYYY-MM-DD values.") from error
+
+    if parsed_start and parsed_end and parsed_start > parsed_end:
+        raise HTTPException(status_code=400, detail="Start date must be on or before end date.")
+
+    normalized_class = detection_class.strip() if detection_class else None
+    try:
+        safety_rule_config = load_rule_config()
+        safety_rules_configured = True
+    except SafetyRuleConfigurationError:
+        safety_rule_config = None
+        safety_rules_configured = False
+
+    return analytics_summary(
+        start_date=start_date,
+        end_date=end_date,
+        media_type=media_type,
+        status=status,
+        detection_class=normalized_class or None,
+        safety_rules_configured=safety_rules_configured,
+        safety_rule_config=safety_rule_config,
+    )
 
 
 @app.get("/api/workflow/{analysis_id}")
@@ -178,21 +264,21 @@ def workflow(analysis_id: str):
         raise HTTPException(status_code=404, detail="Analysis record not found.")
 
     inference_status = record["status"]
-    succeeded = inference_status == "completed"
+    assessment = record.get("safety_assessment")
+    assessment_status = assessment.get("status") if assessment else "not_run"
     return {
         "analysis_id": record["analysis_id"],
         "status": inference_status,
         "error": record["error"],
+        "safety_assessment_status": assessment_status,
+        "safety_assessment_message": assessment.get("message") if assessment else None,
         "created_at": record["created_at"],
         "steps": [
             {"name": "Media upload", "status": "completed"},
             {"name": "File validation", "status": "completed"},
             {"name": "Media decoding", "status": "completed"},
             {"name": "YOLOv8 PPE inference", "status": inference_status},
-            {
-                "name": "Safety-rule evaluation",
-                "status": "not_configured",
-            },
+            {"name": "Safety-rule evaluation", "status": assessment_status},
             {"name": "Persist analysis record", "status": "completed"},
         ],
     }
@@ -221,6 +307,20 @@ def results_page():
 @app.get("/analytics", include_in_schema=False)
 def analytics_page():
     return FileResponse(FRONTEND_DIR / "analytics.html")
+
+
+@app.get("/analysis/{analysis_id}", include_in_schema=False)
+def analysis_detail_page(analysis_id: str):
+    if get_analysis(analysis_id) is None:
+        raise HTTPException(status_code=404, detail="Analysis record not found.")
+    return FileResponse(FRONTEND_DIR / "analysis-detail.html")
+
+
+@app.get("/analysis-detail", include_in_schema=False)
+def analysis_detail_query_page(id: str | None = None):
+    if not id or get_analysis(id) is None:
+        raise HTTPException(status_code=404, detail="Analysis record not found.")
+    return FileResponse(FRONTEND_DIR / "analysis-detail.html")
 
 
 app.mount("/", StaticFiles(directory=FRONTEND_DIR), name="frontend")

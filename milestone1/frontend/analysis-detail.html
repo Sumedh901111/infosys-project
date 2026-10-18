@@ -1,0 +1,67 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <meta name="theme-color" content="#0a1116">
+    <title>Analysis Detail | VigilantAI</title>
+    <link rel="stylesheet" href="/style.css?v=20261018-2">
+    <script src="/app.js?v=20261018-2" defer></script>
+</head>
+<body data-page="analysis-detail">
+    <div class="app-shell">
+        <aside class="side-rail">
+            <a class="brand" href="/" aria-label="VigilantAI overview"><span class="brand-mark">V</span><span class="brand-copy"><strong>VigilantAI</strong><small>WORKPLACE SAFETY</small></span></a>
+            <nav class="primary-nav" aria-label="Main navigation">
+                <a href="/" data-route="home"><span>Overview</span></a><a href="/upload" data-route="upload"><span>Upload media</span></a><a href="/workflow" data-route="workflow"><span>Safety workflow</span></a><a href="/results" data-route="results"><span>Results</span></a><a href="/analytics" data-route="analytics"><span>Analytics</span></a>
+            </nav>
+            <div class="rail-footer"><span class="status-dot"></span><span id="railStatus">Checking system</span></div>
+        </aside>
+        <main class="page-main">
+            <header class="page-head">
+                <div><p class="kicker">SAVED ANALYSIS</p><h1 id="detailTitle">Analysis detail</h1><p class="page-summary" id="detailFilename">Loading saved analysis...</p></div>
+                <div class="system-pill" id="detailStatus" data-state="checking">Loading</div>
+            </header>
+            <nav class="detail-actions" aria-label="Analysis navigation">
+                <a class="text-link" href="/results">← Back to results</a>
+                <a id="detailWorkflow" class="text-link" href="/workflow">Open safety workflow →</a>
+            </nav>
+            <div id="detailError" class="notice error" role="alert" hidden></div>
+            <div id="detailContent" hidden>
+            <section class="detail-meta-grid" aria-label="Analysis information">
+                <article class="panel detail-meta"><span>Original filename</span><strong id="detailOriginalName">—</strong></article>
+                <article class="panel detail-meta"><span>Media type</span><strong id="detailMediaType">—</strong></article>
+                <article class="panel detail-meta"><span>Submitted</span><strong id="detailSubmitted">—</strong></article>
+                <article class="panel detail-meta"><span>Analysis ID</span><strong id="detailId">—</strong></article>
+            </section>
+            <section class="detail-content-grid">
+                <article class="panel detail-detections-panel">
+                    <div class="section-heading"><div><p class="kicker">MODEL OUTPUT</p><h2>Detected classes</h2></div></div>
+                    <ul id="detailDetections" class="detail-detections" hidden></ul>
+                    <p id="detailDetectionEmpty" class="chart-empty" hidden></p>
+                    <p id="detailFailure" class="notice error" hidden></p>
+                </article>
+                <article class="panel detail-annotation-panel">
+                    <div class="section-heading"><div><p class="kicker">ANNOTATED MEDIA</p><h2>Inference output</h2></div></div>
+                    <figure id="detailAnnotationFigure" hidden>
+                        <img id="detailAnnotatedImage" class="detail-annotated-image" alt="Annotated image with actual PPE detections">
+                        <figcaption>Actual model detections rendered on the uploaded image.</figcaption>
+                    </figure>
+                    <p id="detailAnnotationEmpty" class="chart-empty" hidden>No annotated image was generated for this analysis.</p>
+                    <a id="downloadAnnotated" class="button button-muted" href="#" hidden>Download annotated image</a>
+                </article>
+            </section>
+            <section class="panel person-safety-panel">
+                <div class="section-heading"><div><p class="kicker">PERSON-LEVEL RULE ASSESSMENT</p><h2>Safety scores and PPE evidence</h2></div><span id="safetyAssessmentStatus" class="status-tag">Loading assessment</span></div>
+                <p id="safetyAssessmentSummary" class="muted-copy"></p>
+                <p id="safetyScoringFormula" class="scoring-formula"></p>
+                <div id="personSafetyAssessments" class="person-safety-list" hidden></div>
+                <p id="safetyAssessmentEmpty" class="chart-empty" hidden></p>
+                <div id="safetyViolationDetails" class="person-violations" hidden></div>
+            </section>
+            </div>
+            <footer class="page-footer">Detection boxes and confidence values are raw model output. Safety rules are evaluated separately.</footer>
+        </main>
+    </div>
+</body>
+</html>

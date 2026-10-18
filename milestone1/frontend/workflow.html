@@ -5,8 +5,8 @@
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <meta name="theme-color" content="#0a1116">
     <title>Safety Workflow | VigilantAI</title>
-    <link rel="stylesheet" href="/style.css">
-    <script src="/app.js" defer></script>
+    <link rel="stylesheet" href="/style.css?v=20261018-2">
+    <script src="/app.js?v=20261018-2" defer></script>
 </head>
 <body data-page="workflow">
     <div class="app-shell">
@@ -24,7 +24,7 @@
                 <article class="workflow-step"><span class="step-index">01</span><div><h2>Media upload</h2><p>Receive an image or video and stream it to local storage with a generated filename.</p></div><span class="state-tag state-available">Implemented</span></article>
                 <article class="workflow-step"><span class="step-index">02</span><div><h2>File validation and decoding</h2><p>Enforce the 50 MB limit, verify image content with Pillow, or decode a video frame with OpenCV.</p></div><span class="state-tag state-available">Implemented</span></article>
                 <article class="workflow-step"><span class="step-index">03</span><div><h2>YOLOv8 PPE inference</h2><p id="inferenceStatus">No compatible PPE-trained model is configured. No detections are produced.</p></div><span id="inferenceTag" class="state-tag state-unavailable">Unavailable</span></article>
-                <article class="workflow-step"><span class="step-index">04</span><div><h2>Safety-rule evaluation</h2><p>Rules and compliance outcomes are not calculated until real model detections are available.</p></div><span class="state-tag state-pending">Not run</span></article>
+                <article class="workflow-step"><span class="step-index">04</span><div><h2>Person-level PPE assessment</h2><p>Per-image rules score only uniquely associated, above-threshold PPE evidence. Missing detections alone are not treated as violations; video person scoring is unavailable without tracking.</p></div><span class="state-tag state-available">Per-analysis status</span></article>
                 <article class="workflow-step"><span class="step-index">05</span><div><h2>History and analytics</h2><p>Analysis attempts are stored in SQLite. Analytics include only records with completed inference.</p></div><span class="state-tag state-available">Implemented</span></article>
             </section>
             <section class="panel workflow-note"><p class="kicker">NO LIVE CAMERAS</p><p>This application processes files explicitly uploaded by a user. It does not monitor CCTV or workplace feeds.</p></section>

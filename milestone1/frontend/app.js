@@ -28,8 +28,9 @@ function makeElement(tagName, className, text) {
 }
 
 function setActiveNavigation() {
+    const activePage = pageName === "analysis-detail" ? "results" : pageName;
     document.querySelectorAll("[data-route]").forEach((link) => {
-        const active = link.dataset.route === pageName;
+        const active = link.dataset.route === activePage;
         link.classList.toggle("active", active);
         if (active) link.setAttribute("aria-current", "page");
         else link.removeAttribute("aria-current");
@@ -276,6 +277,7 @@ function initUploadPage() {
         formData.append("file", selectedFile);
         try {
             const data = await requestJson(endpoint, { method: "POST", body: formData });
+            if (endpoint === "/api/analyze") notifyAnalyticsUpdated();
             if (endpoint === "/api/analyze" && data.status === "failed") {
                 const workflowLink = makeElement("a", "text-link", "Open actual workflow status →");
                 workflowLink.href = `/workflow?analysis_id=${encodeURIComponent(data.analysis_id)}`;
@@ -414,6 +416,9 @@ async function initWorkflowPage() {
         });
         panel.replaceChildren(heading, created, steps);
         if (data.error) panel.append(makeElement("p", "notice error", data.error));
+        if (data.safety_assessment_message) {
+            panel.append(makeElement("p", "muted-copy", data.safety_assessment_message));
+        }
     } catch (error) {
         panel.hidden = false;
         panel.replaceChildren(makeElement("p", "notice error", error.message));
@@ -494,7 +499,7 @@ async function initResultsPage() {
 
                 const linkCell = makeElement("td");
                 const link = makeElement("a", "text-link", "View →");
-                link.href = `/workflow?analysis_id=${encodeURIComponent(record.analysis_id)}`;
+                link.href = `/analysis-detail?id=${encodeURIComponent(record.analysis_id)}`;
                 linkCell.append(link);
                 row.append(linkCell);
                 return row;
@@ -517,55 +522,499 @@ async function initResultsPage() {
     await load();
 }
 
+async function initAnalysisDetailPage() {
+    const analysisId = new URLSearchParams(window.location.search).get("id") ||
+        decodeURIComponent(window.location.pathname.split("/").filter(Boolean).pop() || "");
+    const detailContent = document.getElementById("detailContent");
+    const detailError = document.getElementById("detailError");
+    if (!analysisId) {
+        setNotice(detailError, "Analysis ID is missing.", true);
+        return;
+    }
+
+    try {
+        const record = await requestJson(`/api/results/${encodeURIComponent(analysisId)}`);
+        detailContent.hidden = false;
+        document.getElementById("detailTitle").textContent = record.original_filename || "Analysis detail";
+        document.getElementById("detailFilename").textContent = record.original_filename || "Saved analysis";
+        const status = document.getElementById("detailStatus");
+        status.textContent = record.status;
+        status.dataset.state = record.status === "completed" ? "available" : "unavailable";
+        document.getElementById("detailOriginalName").textContent = record.original_filename || "Unknown";
+        document.getElementById("detailMediaType").textContent = record.media_type || "Unknown";
+        document.getElementById("detailSubmitted").textContent = formatDate(record.created_at);
+        document.getElementById("detailId").textContent = record.analysis_id;
+
+        const workflowLink = document.getElementById("detailWorkflow");
+        workflowLink.href = `/workflow?analysis_id=${encodeURIComponent(record.analysis_id)}`;
+
+        const detections = Array.isArray(record.detections) ? record.detections : [];
+        const detectionList = document.getElementById("detailDetections");
+        const detectionEmpty = document.getElementById("detailDetectionEmpty");
+        const failure = document.getElementById("detailFailure");
+        if (record.status === "failed") {
+            setNotice(failure, record.error || "Inference did not complete.", true);
+            detectionEmpty.textContent = "No detections were saved because inference did not complete.";
+            detectionEmpty.hidden = false;
+        } else if (!detections.length) {
+            detectionEmpty.textContent = "Inference completed, but no configured classes were detected.";
+            detectionEmpty.hidden = false;
+        } else {
+            detectionList.replaceChildren(...detections.map((detection) => {
+                const item = makeElement("li", "detail-detection");
+                const confidence = Number(detection.confidence);
+                const confidenceText = Number.isFinite(confidence)
+                    ? `${(confidence * 100).toFixed(1)}%`
+                    : "Unavailable";
+                const coordinates = Array.isArray(detection.bbox_xyxy)
+                    ? detection.bbox_xyxy.map((value) => Number(value).toFixed(2)).join(", ")
+                    : "Unavailable";
+                item.append(
+                    makeElement("strong", "", detection.class_name || "Unlabeled class"),
+                    makeElement("span", "", `Confidence ${confidenceText}`),
+                    makeElement("span", "", `Bounding box [x1, y1, x2, y2]: ${coordinates}`),
+                );
+                if (detection.frame_index !== undefined) {
+                    item.append(makeElement("span", "", `Video frame ${detection.frame_index}`));
+                }
+                return item;
+            }));
+            detectionList.hidden = false;
+        }
+
+        const figure = document.getElementById("detailAnnotationFigure");
+        const annotationEmpty = document.getElementById("detailAnnotationEmpty");
+        const download = document.getElementById("downloadAnnotated");
+        if (record.annotated_filename && record.status === "completed") {
+            const annotationUrl = `/api/results/${encodeURIComponent(record.analysis_id)}/annotated`;
+            const annotatedImage = document.getElementById("detailAnnotatedImage");
+            annotatedImage.src = annotationUrl;
+            figure.hidden = false;
+            download.href = `${annotationUrl}?download=true`;
+            download.download = record.annotated_filename;
+            download.hidden = false;
+            annotatedImage.addEventListener("error", () => {
+                figure.hidden = true;
+                download.hidden = true;
+                annotationEmpty.textContent = "The saved annotation is no longer available.";
+                annotationEmpty.hidden = false;
+            }, { once: true });
+        } else {
+            annotationEmpty.textContent = "No annotated image was generated for this analysis.";
+            annotationEmpty.hidden = false;
+        }
+
+        const assessment = record.safety_assessment;
+        const assessmentStatus = document.getElementById("safetyAssessmentStatus");
+        const assessmentSummary = document.getElementById("safetyAssessmentSummary");
+        const scoringFormula = document.getElementById("safetyScoringFormula");
+        const personList = document.getElementById("personSafetyAssessments");
+        const assessmentEmpty = document.getElementById("safetyAssessmentEmpty");
+        const violationPanel = document.getElementById("safetyViolationDetails");
+
+        if (!assessment) {
+            assessmentStatus.textContent = "Not assessed";
+            assessmentStatus.className = "status-tag";
+            assessmentSummary.textContent = "No person-level assessment was saved for this analysis. Existing records are not retroactively scored.";
+            assessmentEmpty.textContent = "No saved scores or PPE rule evaluations are available for this record.";
+            assessmentEmpty.hidden = false;
+        } else {
+            assessmentStatus.textContent = assessment.status || "unknown";
+            assessmentStatus.className = `status-tag ${assessment.status === "completed" ? "completed" : "failed"}`;
+            assessmentSummary.textContent = assessment.message || "Saved assessment result.";
+            const requiredItems = Array.isArray(assessment.required_items)
+                ? assessment.required_items.join(", ")
+                : "not configured";
+            const weights = assessment.weights && typeof assessment.weights === "object"
+                ? Object.entries(assessment.weights).map(([item, weight]) => `${item} ${weight}`).join(", ")
+                : "unavailable";
+            scoringFormula.textContent = assessment.score_formula
+                ? `${assessment.score_formula} Required: ${requiredItems}. Weights: ${weights}. PPE confidence threshold: ${assessment.ppe_confidence_threshold ?? "unavailable"}; person threshold: ${assessment.person_confidence_threshold ?? "unavailable"}.`
+                : "No score formula was saved for this analysis.";
+
+            const people = Array.isArray(assessment.person_assessments)
+                ? assessment.person_assessments
+                : [];
+            if (people.length) {
+                personList.replaceChildren(...people.map((person) => {
+                    const article = makeElement("article", "person-safety-card");
+                    const scoreText = Number.isFinite(person.safety_score)
+                        ? `${Number(person.safety_score).toFixed(1)} / 100`
+                        : "Insufficient data";
+                    article.append(
+                        makeElement("h3", "", `${person.person_id || "Person"} · ${scoreText}`),
+                        makeElement("p", "muted-copy", `Risk: ${person.risk_level || "insufficient data"} · Detection confidence: ${person.person_confidence ?? "unavailable"}`),
+                        makeElement("p", "muted-copy", `Person box [x1, y1, x2, y2]: ${Array.isArray(person.person_bbox_xyxy) ? person.person_bbox_xyxy.join(", ") : "unavailable"}`),
+                    );
+                    if (person.score_basis) article.append(makeElement("p", "muted-copy", person.score_basis));
+
+                    const itemList = document.createElement("ul");
+                    (person.assessed_items || []).forEach((item) => {
+                        const itemRow = document.createElement("li");
+                        itemRow.append(makeElement("strong", "", `${item.item}: ${item.status}`));
+                        itemRow.append(makeElement("span", "", item.reason || "No explanation was saved."));
+                        const evidence = [...(item.positive_evidence || []), ...(item.negative_evidence || [])];
+                        evidence.forEach((entry) => {
+                            itemRow.append(makeElement(
+                                "span",
+                                "evidence-detail",
+                                `${entry.class_name} · ${Number.isFinite(entry.confidence) ? `${(entry.confidence * 100).toFixed(1)}%` : "confidence unavailable"} · box ${Array.isArray(entry.bbox_xyxy) ? entry.bbox_xyxy.join(", ") : "unavailable"}`,
+                            ));
+                        });
+                        itemList.append(itemRow);
+                    });
+                    article.append(itemList);
+                    return article;
+                }));
+                personList.hidden = false;
+            } else {
+                assessmentEmpty.textContent = assessment.message || "Insufficient data: no identifiable person was available for this assessment.";
+                assessmentEmpty.hidden = false;
+            }
+
+            const violations = Array.isArray(assessment.violation_details)
+                ? assessment.violation_details
+                : [];
+            if (violations.length) {
+                violationPanel.hidden = false;
+                violationPanel.append(makeElement("h3", "", "Explicit model-indicated PPE exceptions"));
+                violations.forEach((violation) => {
+                    violationPanel.append(makeElement(
+                        "p",
+                        "notice error",
+                        `${violation.person_id}: ${violation.class_name} for ${violation.item} · ${Number.isFinite(violation.confidence) ? `${(violation.confidence * 100).toFixed(1)}%` : "confidence unavailable"} · box ${Array.isArray(violation.bbox_xyxy) ? violation.bbox_xyxy.join(", ") : "unavailable"}`,
+                    ));
+                });
+            } else if (assessment.status === "completed") {
+                violationPanel.hidden = false;
+                violationPanel.append(makeElement(
+                    "p",
+                    "muted-copy",
+                    "No explicit missing-PPE class detections met the configured evidence rule. This is not proof that all PPE was worn; undetected items are not treated as violations.",
+                ));
+            }
+        }
+    } catch (error) {
+        setNotice(detailError, error.message, true);
+    }
+}
+
+function notifyAnalyticsUpdated() {
+    try {
+        if ("BroadcastChannel" in window) {
+            const channel = new BroadcastChannel("vigilantai-analytics");
+            channel.postMessage({ type: "analysis-saved" });
+            channel.close();
+        }
+        localStorage.setItem("vigilantai-analysis-updated", String(Date.now()));
+    } catch {
+        // Page focus and visibility refreshes remain available if browser storage is disabled.
+    }
+}
+
 async function initAnalyticsPage() {
     const refreshButton = document.getElementById("refreshAnalytics");
-    if (!refreshButton) return;
+    const applyButton = document.getElementById("applyAnalyticsFilters");
+    const startDate = document.getElementById("analyticsStartDate");
+    const endDate = document.getElementById("analyticsEndDate");
+    const mediaType = document.getElementById("analyticsMediaType");
+    const status = document.getElementById("analyticsStatus");
+    const detectionClass = document.getElementById("analyticsClass");
+    const errorNotice = document.getElementById("analyticsError");
+    const libraryNotice = document.getElementById("chartLibraryNotice");
+    if (!refreshButton || !applyButton) return;
 
-    function renderBars(container, emptyMessage, data, activity = false) {
-        const empty = document.getElementById(emptyMessage);
-        container.replaceChildren();
-        if (!data.length) {
+    const chartInstances = new Map();
+    const palette = ["#4bd8ba", "#f2b45f", "#69b6d2", "#f27e83", "#b2cf73", "#e58fb6", "#7399c2", "#d98b59", "#80c49b", "#a2aeb7"];
+    const statusColors = {
+        completed: "#4bd8ba",
+        failed: "#fb7880",
+        processing: "#f2b45f",
+        pending: "#69b6d2",
+        queued: "#a2aeb7",
+    };
+    let requestVersion = 0;
+
+    function chartContext(data, detail) {
+        const firstDate = data.applied_filters.start_date || data.data_range.first_date || "first saved date";
+        const lastDate = data.applied_filters.end_date || data.data_range.last_date || "latest saved date";
+        return `${detail} · ${firstDate} to ${lastDate}`;
+    }
+
+    function renderChart(name, labels, values, type, context, emptyText, colors, label) {
+        chartInstances.get(name)?.destroy();
+        chartInstances.delete(name);
+        const canvas = document.getElementById(`${name}Chart`);
+        const empty = document.getElementById(`${name}Empty`);
+        document.getElementById(`${name}Context`).textContent = context;
+        const hasData = values.some((value) => Number(value) > 0);
+        if (!hasData) {
+            canvas.hidden = true;
+            empty.textContent = emptyText;
             empty.hidden = false;
             return;
         }
+        if (!window.Chart) {
+            canvas.hidden = true;
+            empty.textContent = "Charts are unavailable because the chart library did not load. Refresh when a network connection is available.";
+            empty.hidden = false;
+            libraryNotice.hidden = false;
+            return;
+        }
+
         empty.hidden = true;
-        const maximum = Math.max(...data.map((item) => item.count), 1);
-        data.forEach((item) => {
-            const row = makeElement("div", activity ? "activity-row" : "bar-row");
-            const label = makeElement("span", "", item.label || item.date);
-            const track = makeElement("div", "bar-track");
-            const fill = makeElement("div", "bar-fill");
-            fill.style.width = `${(item.count / maximum) * 100}%`;
-            track.append(fill);
-            row.append(label, track, makeElement("span", "bar-count", String(item.count)));
-            container.append(row);
-        });
+        canvas.hidden = false;
+        const isDonut = type === "doughnut";
+        const options = {
+            responsive: true,
+            maintainAspectRatio: false,
+            animation: { duration: 250 },
+            plugins: {
+                legend: {
+                    display: isDonut,
+                    position: "bottom",
+                    labels: { color: "#c4d0ce", padding: 16, usePointStyle: true, boxWidth: 8 },
+                },
+                tooltip: {
+                    callbacks: {
+                        label: (item) => `${item.label || item.dataset.label}: ${item.parsed.y ?? item.parsed}`,
+                    },
+                },
+            },
+        };
+        if (!isDonut) {
+            options.scales = {
+                x: {
+                    ticks: { color: "#b4c1bf", maxRotation: 0, autoSkip: true },
+                    grid: { color: "rgba(157, 179, 175, 0.12)" },
+                },
+                y: {
+                    beginAtZero: true,
+                    ticks: { color: "#b4c1bf", precision: 0 },
+                    grid: { color: "rgba(157, 179, 175, 0.12)" },
+                },
+            };
+        }
+        const dataset = {
+            label,
+            data: values,
+            backgroundColor: isDonut ? colors : colors[0],
+            borderColor: isDonut ? "#111a20" : colors[0],
+            borderWidth: isDonut ? 2 : 1,
+        };
+        if (type === "line") {
+            dataset.backgroundColor = "rgba(75, 216, 186, 0.14)";
+            dataset.borderColor = "#4bd8ba";
+            dataset.borderWidth = 2;
+            dataset.fill = true;
+            dataset.tension = 0.24;
+            dataset.pointRadius = 3;
+            dataset.pointHoverRadius = 5;
+        }
+        chartInstances.set(name, new Chart(canvas, { type, data: { labels, datasets: [dataset] }, options }));
+    }
+
+    function refreshClassOptions(classes) {
+        const current = detectionClass.value;
+        const previousClasses = [...detectionClass.options].slice(1).map((option) => option.value);
+        const options = [...new Set([...previousClasses, ...classes])].sort((left, right) => left.localeCompare(right));
+        detectionClass.replaceChildren(new Option("All classes", ""));
+        options.forEach((className) => detectionClass.add(new Option(className, className)));
+        detectionClass.value = current;
     }
 
     async function load() {
+        if (startDate.value && endDate.value && startDate.value > endDate.value) {
+            setNotice(errorNotice, "Start date must be on or before end date.", true);
+            return;
+        }
+        const currentRequest = ++requestVersion;
+        const query = new URLSearchParams();
+        if (startDate.value) query.set("start_date", startDate.value);
+        if (endDate.value) query.set("end_date", endDate.value);
+        if (mediaType.value) query.set("media_type", mediaType.value);
+        if (status.value) query.set("status", status.value);
+        if (detectionClass.value) query.set("detection_class", detectionClass.value);
+
         refreshButton.disabled = true;
+        applyButton.disabled = true;
+        setNotice(errorNotice, "");
         try {
-            const data = await requestJson("/api/analytics");
+            const data = await requestJson(`/api/analytics?${query}`);
+            if (currentRequest !== requestVersion) return;
+            refreshClassOptions(data.available_detection_classes || []);
             document.getElementById("metricAnalyses").textContent = data.completed_analyses;
             document.getElementById("metricImages").textContent = data.images_analyzed;
             document.getElementById("metricVideos").textContent = data.videos_analyzed;
             document.getElementById("metricDetections").textContent = data.total_detections;
-            document.getElementById("metricViolations").textContent = data.total_violations;
-            renderBars(document.getElementById("classChart"), "classEmpty", data.class_distribution);
-            renderBars(document.getElementById("activityChart"), "activityEmpty", data.activity, true);
+            document.getElementById("metricFailed").textContent = data.failed_analyses;
+            document.getElementById("metricScoredPeople").textContent = data.scored_person_count;
+            document.getElementById("scoredPeopleNote").textContent =
+                `${data.scored_person_count} scored · ${data.insufficient_person_count} insufficient of ${data.assessed_person_count} assessed`;
+            document.getElementById("metricAveragePersonScore").textContent = Number.isFinite(data.mean_person_score)
+                ? `${Number(data.mean_person_score).toFixed(1)} / 100`
+                : data.safety_rules_configured ? "Insufficient data" : "Not configured";
+            const hasRuleAssessments = data.assessed_analyses_count > 0;
+            document.getElementById("metricViolations").textContent = !data.safety_rules_configured
+                ? "Not configured"
+                : hasRuleAssessments ? data.model_indicated_violation_count : "Insufficient data";
+            document.getElementById("violationsNote").textContent = !data.safety_rules_configured
+                ? "Rules are not configured"
+                : hasRuleAssessments
+                    ? `${data.assessed_analyses_count} rule-evaluated analyses; zero flags is not proof of compliance`
+                    : "No saved person assessments yet";
+            document.getElementById("analyticsFilterSummary").textContent =
+                `${data.filtered_analysis_count} matching saved analyses · ${data.completed_analyses} completed · ${data.failed_analyses} failed`;
+            libraryNotice.hidden = Boolean(window.Chart);
+
+            const completedContext = `${data.completed_analyses} completed analyses`;
+            renderChart(
+                "class",
+                data.class_distribution.map((item) => item.label),
+                data.class_distribution.map((item) => item.count),
+                "bar",
+                chartContext(data, `${data.total_detections} detections across ${completedContext}`),
+                "No matching saved PPE detections for these filters.",
+                palette,
+                "Detections",
+            );
+            renderChart(
+                "activity",
+                data.activity.map((item) => item.date),
+                data.activity.map((item) => item.count),
+                "line",
+                chartContext(data, `${completedContext}; dates shown only where saved analyses exist`),
+                "No completed analyses in this date range.",
+                ["#4bd8ba"],
+                "Completed analyses",
+            );
+            renderChart(
+                "media",
+                data.media_distribution.map((item) => item.label),
+                data.media_distribution.map((item) => item.count),
+                "doughnut",
+                chartContext(data, completedContext),
+                "No completed image or video analyses for these filters.",
+                ["#4bd8ba", "#f2b45f"],
+                "Completed analyses",
+            );
+            renderChart(
+                "status",
+                data.status_distribution.map((item) => item.label),
+                data.status_distribution.map((item) => item.count),
+                "doughnut",
+                chartContext(data, `${data.filtered_analysis_count} records; pending/processing included when saved`),
+                "No saved analysis records match these filters.",
+                data.status_distribution.map((item) => statusColors[item.label] || "#9aa9a7"),
+                "Saved analyses",
+            );
+            renderChart(
+                "confidence",
+                data.confidence_histogram.map((item) => item.label),
+                data.confidence_histogram.map((item) => item.count),
+                "bar",
+                chartContext(data, `${data.confidence_sample_count} saved detection confidence scores`),
+                "No saved confidence scores for these filters.",
+                ["#69b6d2"],
+                "Detections",
+            );
+            renderChart(
+                "personScore",
+                data.person_score_distribution.map((item) => item.label),
+                data.person_score_distribution.map((item) => item.count),
+                "bar",
+                chartContext(data, `${data.scored_person_count} people with complete evidence; image-local IDs, no tracking`),
+                !data.safety_rules_configured
+                    ? "Not configured: PPE assessment rules are invalid or unavailable."
+                    : `Insufficient data: no person had evidence for every required item among ${data.assessed_person_count} assessed people.`,
+                ["#b2cf73"],
+                "Scored people",
+            );
+            renderChart(
+                "scoreTrend",
+                data.person_score_trend.map((item) => item.date),
+                data.person_score_trend.map((item) => item.average_score),
+                "line",
+                chartContext(data, `${data.scored_person_count} fully assessed people; daily mean of saved scores`),
+                "Insufficient data: no complete person-level scores are saved for these filters.",
+                ["#b2cf73"],
+                "Mean person score",
+            );
+            renderChart(
+                "risk",
+                data.person_risk_distribution.map((item) => item.label),
+                data.person_risk_distribution.map((item) => item.count),
+                "bar",
+                chartContext(data, `${data.assessed_person_count} assessed people; only fully scored people enter risk bands`),
+                "Insufficient data: no complete person-level risk assessments are saved.",
+                ["#4bd8ba", "#f2b45f", "#fb7880"],
+                "Assessed people",
+            );
+            const violationEmptyText = !data.safety_rules_configured
+                ? "Not configured: PPE rules are unavailable."
+                : !hasRuleAssessments
+                    ? "Insufficient data: no saved rule evaluations are available."
+                    : "No explicit high-confidence missing-PPE class flags were saved. Unobserved items are not counted as compliant.";
+            renderChart(
+                "violation",
+                data.violation_distribution.map((item) => item.label),
+                data.violation_distribution.map((item) => item.count),
+                "bar",
+                chartContext(data, `${data.model_indicated_violation_count} explicit rule-evaluated flags`),
+                violationEmptyText,
+                ["#fb7880"],
+                "Explicit model-indicated flags",
+            );
+            const ruleContext = document.getElementById("violationContext");
+            ruleContext.textContent = data.safety_rule_configured
+                ? `Required: ${data.safety_rule_config.required_items.join(", ")} · item confidence ≥ ${data.safety_rule_config.ppe_confidence_threshold} · unique person-box association required`
+                : "PPE scoring rules are not configured.";
+            const queuedAnalyses = data.queued_analyses || [];
+            const queuedList = document.getElementById("queuedAnalyses");
+            const queuedState = document.getElementById("scheduledJobsState");
+            queuedList.replaceChildren(...queuedAnalyses.map((analysis) => {
+                const item = makeElement("li", "queued-analysis");
+                const details = makeElement(
+                    "span",
+                    "",
+                    `${analysis.original_filename} · ${analysis.media_type} · ${analysis.status} · ${formatDate(analysis.created_at)}`,
+                );
+                const link = makeElement("a", "text-link", "Workflow →");
+                link.href = `/workflow?analysis_id=${encodeURIComponent(analysis.analysis_id)}`;
+                item.append(details, link);
+                return item;
+            }));
+            queuedList.hidden = queuedAnalyses.length === 0;
+            queuedState.textContent = queuedAnalyses.length
+                ? `Scheduling is not implemented. Showing ${queuedAnalyses.length} real pending or processing record${queuedAnalyses.length === 1 ? "" : "s"}.`
+                : "Scheduling is not implemented. No pending, queued, or processing analyses are saved.";
         } catch (error) {
-            document.querySelectorAll(".chart-empty").forEach((element) => {
-                element.hidden = false;
-                element.textContent = error.message;
-            });
+            setNotice(errorNotice, error.message, true);
         } finally {
-            refreshButton.disabled = false;
+            if (currentRequest === requestVersion) {
+                refreshButton.disabled = false;
+                applyButton.disabled = false;
+            }
         }
     }
 
+    [startDate, endDate, mediaType, status, detectionClass].forEach((control) => {
+        control.addEventListener("change", load);
+    });
+    applyButton.addEventListener("click", load);
     refreshButton.addEventListener("click", load);
     document.addEventListener("visibilitychange", () => {
         if (!document.hidden) load();
+    });
+    window.addEventListener("focus", load);
+    if ("BroadcastChannel" in window) {
+        const channel = new BroadcastChannel("vigilantai-analytics");
+        channel.addEventListener("message", (event) => {
+            if (event.data?.type === "analysis-saved") load();
+        });
+    }
+    window.addEventListener("storage", (event) => {
+        if (event.key === "vigilantai-analysis-updated") load();
     });
     await load();
 }
@@ -577,3 +1026,4 @@ if (pageName === "upload") initUploadPage();
 if (pageName === "workflow") initWorkflowPage();
 if (pageName === "results") initResultsPage();
 if (pageName === "analytics") initAnalyticsPage();
+if (pageName === "analysis-detail") initAnalysisDetailPage();
