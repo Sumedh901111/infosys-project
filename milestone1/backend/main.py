@@ -212,9 +212,15 @@ def annotated_result(analysis_id: str, download: bool = False):
     annotated_path = ANNOTATED_DIR / filename
     if not annotated_path.is_file():
         raise HTTPException(status_code=404, detail="Annotated output not found.")
+    # Determine correct media type based on file extension
+    file_ext = Path(annotated_path).suffix.lower()
+    if file_ext == ".mp4":
+        mime_type = "video/mp4"
+    else:
+        mime_type = "image/jpeg"
     return FileResponse(
         annotated_path,
-        media_type="image/jpeg",
+        media_type=mime_type,
         filename=filename if download else None,
     )
 

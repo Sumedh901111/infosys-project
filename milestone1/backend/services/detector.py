@@ -216,6 +216,7 @@ def run_ppe_inference(media_path: Path, media_type: str) -> dict:
             )
             detections = []
             annotation_result = None
+            annotated_frames = []
             for frame_index, result in enumerate(results):
                 if media_type == "image":
                     annotation_result = result
@@ -237,6 +238,8 @@ def run_ppe_inference(media_path: Path, media_type: str) -> dict:
                     }
                     if media_type == "video":
                         detection["frame_index"] = frame_index
+                        # Capture annotated frame for video output
+                        annotated_frames.append(result.plot())
                     detections.append(detection)
     except Exception as error:
         logger.exception("PPE inference failed for a validated upload")
@@ -246,19 +249,38 @@ def run_ppe_inference(media_path: Path, media_type: str) -> dict:
         ) from error
 
     annotated_filename = None
-    if annotation_result is not None:
-        try:
-            ANNOTATED_DIR.mkdir(parents=True, exist_ok=True)
+    try:
+        ANNOTATED_DIR.mkdir(parents=True, exist_ok=True)
+        if media_type == "image" and annotation_result is not None:
+            # Single annotated JPEG for image
             annotated_filename = f"{uuid4().hex}.jpg"
             annotated_path = ANNOTATED_DIR / annotated_filename
             if not cv2.imwrite(str(annotated_path), annotation_result.plot()):
                 annotated_path.unlink(missing_ok=True)
                 annotated_filename = None
-        except Exception:
-            logger.exception("Could not save the annotated PPE image")
-            if annotated_filename:
-                (ANNOTATED_DIR / annotated_filename).unlink(missing_ok=True)
-                annotated_filename = None
+        elif media_type == "video" and annotated_frames:
+            # Annotated video output from collected frames
+            annotated_filename = f"{uuid4().hex}.mp4"
+            out_path = ANNOTATED_DIR / annotated_filename
+            cap = cv2.VideoCapture(str(media_path))
+            fps = cap.get(cv2.CAP_PROP_FPS)
+            if not fps or fps != fps:
+                fps = 20.0
+            writer = None
+            for frame_img in annotated_frames:
+                if writer is None:
+                    height, width = frame_img.shape[:2]
+                    fourcc = cv2.VideoWriter_fourcc(*"mp4v")
+                    writer = cv2.VideoWriter(str(out_path), fourcc, fps, (width, height))
+                writer.write(frame_img)
+            if writer is not None:
+                writer.release()
+        # If no annotated output could be created, keep filename as None
+    except Exception:
+        logger.exception("Could not generate annotated output")
+        if annotated_filename:
+            (ANNOTATED_DIR / annotated_filename).unlink(missing_ok=True)
+            annotated_filename = None
 
     return {
         "detections": detections,

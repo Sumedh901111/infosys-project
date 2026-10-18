@@ -523,22 +523,29 @@ async function initResultsPage() {
                 } else if (!detections.length) {
                     detectionCell.textContent = "No selected PPE classes detected";
                 } else {
-                    const detectionList = document.createElement("ul");
-                    detections.forEach((detection) => {
-                        const confidence = Number(detection.confidence);
-                        const confidenceText = Number.isFinite(confidence)
-                            ? `${(confidence * 100).toFixed(1)}%`
-                            : "confidence unavailable";
-                        const bounds = Array.isArray(detection.bbox_xyxy)
-                            ? ` · box ${detection.bbox_xyxy.map((value) => Math.round(value)).join(", ")}`
-                            : "";
-                        detectionList.append(makeElement(
-                            "li",
-                            "",
-                            `${detection.class_name || "Unlabeled class"} · ${confidenceText}${bounds}`,
-                        ));
-                    });
-                    detectionCell.append(detectionList);
+                    if (record.media_type === "video") {
+                        const totalDet = detections.length;
+                        const personDetections = detections.filter(d => String(d.class_name).toLowerCase() === "person");
+                        const uniquePeople = new Set(personDetections.map(d => (d.bbox_xyxy || []).join(","))).size;
+                        detectionCell.textContent = `Detections: ${totalDet}, Unique people: ${uniquePeople}`;
+                    } else {
+                        const detectionList = document.createElement("ul");
+                        detections.forEach((detection) => {
+                            const confidence = Number(detection.confidence);
+                            const confidenceText = Number.isFinite(confidence)
+                                ? `${(confidence * 100).toFixed(1)}%`
+                                : "confidence unavailable";
+                            const bounds = Array.isArray(detection.bbox_xyxy)
+                                ? ` · box ${detection.bbox_xyxy.map((value) => Math.round(value)).join(", ")}`
+                                : "";
+                            detectionList.append(makeElement(
+                                "li",
+                                "",
+                                `${detection.class_name || "Unlabeled class"} · ${confidenceText}${bounds}`,
+                            ));
+                        });
+                        detectionCell.append(detectionList);
+                    }
                 }
                 row.append(detectionCell);
 
@@ -560,13 +567,16 @@ async function initResultsPage() {
                 row.append(annotatedCell);
 
                 const reportCell = makeElement("td", "report-cell");
-                const reportBtn = makeElement("button", "button button-muted button-small", "PDF Report");
-                reportBtn.type = "button";
-                reportBtn.title = `Download PDF Report for ${record.original_filename}`;
-                reportBtn.addEventListener("click", () => {
-                    downloadPdfReport(record.analysis_id, reportBtn, "resultsNotice");
-                });
-                reportCell.append(reportBtn);
+                // Only show PDF Report button for image analyses
+                if (record.media_type !== "video") {
+                    const reportBtn = makeElement("button", "button button-muted button-small", "PDF Report");
+                    reportBtn.type = "button";
+                    reportBtn.title = `Download PDF Report for ${record.original_filename}`;
+                    reportBtn.addEventListener("click", () => {
+                        downloadPdfReport(record.analysis_id, reportBtn, "resultsNotice");
+                    });
+                    reportCell.append(reportBtn);
+                }
                 row.append(reportCell);
 
                 const linkCell = makeElement("td");
@@ -622,9 +632,13 @@ async function initAnalysisDetailPage() {
 
         const downloadReportBtn = document.getElementById("downloadReportBtn");
         if (downloadReportBtn) {
-            downloadReportBtn.addEventListener("click", () => {
-                downloadPdfReport(record.analysis_id, downloadReportBtn, "detailError");
-            });
+            if (record.media_type !== "video") {
+                downloadReportBtn.addEventListener("click", () => {
+                    downloadPdfReport(record.analysis_id, downloadReportBtn, "detailError");
+                });
+            } else {
+                downloadReportBtn.hidden = true;
+            }
         }
 
         const detections = Array.isArray(record.detections) ? record.detections : [];

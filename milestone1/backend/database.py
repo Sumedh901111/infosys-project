@@ -206,15 +206,18 @@ def analytics_summary(
 
     records = base_records
     if detection_class:
-        records = [
-            record
-            for record in base_records
-            if record["status"] == "completed"
-            and any(
-                item.get("class_name") == detection_class
-                for item in record["detections"]
-            )
-        ]
+        records = base_records
+        if detection_class:
+            # Filter records to those containing the specified detection class (case‑insensitive)
+            records = [
+                record
+                for record in base_records
+                if record["status"] == "completed"
+                and any(
+                    (item.get("class_name") or "").lower() == detection_class.lower()
+                    for item in record["detections"]
+                )
+            ]
 
     completed_records = [record for record in records if record["status"] == "completed"]
     failed_count = sum(record["status"] == "failed" for record in records)
@@ -224,6 +227,7 @@ def analytics_summary(
         status_counts[current_status] = status_counts.get(current_status, 0) + 1
 
     class_counts: dict[str, int] = {}
+    label_display_map: dict[str, str] = {}
     activity_counts: dict[str, int] = {}
     image_count = 0
     video_count = 0
@@ -257,7 +261,12 @@ def analytics_summary(
             label = detection.get("class_name")
             if not label:
                 continue
-            class_counts[label] = class_counts.get(label, 0) + 1
+            # Normalize label case for aggregation
+            label_key = label.lower()
+            class_counts[label_key] = class_counts.get(label_key, 0) + 1
+            # Store a display-friendly label (title case) if not already stored
+            if label_key not in label_display_map:
+                label_display_map[label_key] = label.title()
             confidence = detection.get("confidence")
             if isinstance(confidence, (int, float)) and 0 <= confidence <= 1:
                 confidence_scores.append(float(confidence))
@@ -349,7 +358,7 @@ def analytics_summary(
             "last_date": max(filtered_dates) if filtered_dates else None,
         },
         "class_distribution": [
-            {"label": label, "count": count}
+            {"label": label_display_map.get(label, label.title()), "count": count}
             for label, count in sorted(class_counts.items())
         ],
         "media_distribution": [
