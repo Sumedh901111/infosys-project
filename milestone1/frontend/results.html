@@ -28,7 +28,8 @@
                     <label>To<input type="date" id="filterTo"></label>
                     <button type="button" class="button button-muted" id="refreshResults">Refresh</button>
                 </div>
-                <div class="table-wrap"><table><thead><tr><th>Media</th><th>Type</th><th>Submitted</th><th>Status</th><th>Detection details</th><th>Annotated image</th><th>Workflow</th></tr></thead><tbody id="resultsTable"></tbody></table></div>
+                <div id="resultsNotice" class="notice error" role="alert" hidden></div>
+                <div class="table-wrap"><table><thead><tr><th>Media</th><th>Type</th><th>Submitted</th><th>Status</th><th>Detection details</th><th>Annotated image</th><th>Report</th><th>Actions</th></tr></thead><tbody id="resultsTable"></tbody></table></div>
                 <div id="resultsEmpty" class="empty-state" hidden><span class="empty-mark">—</span><h2>No analysis records</h2><p>No records match these filters. Upload media to begin; detections will appear only after a compatible PPE model is configured.</p><a class="button button-primary" href="/upload">Analyze media</a></div>
             </section>
             <footer class="page-footer">Failed or unavailable analyses are shown as failures and excluded from analytics.</footer>

@@ -2,9 +2,10 @@
 from pathlib import Path
 from datetime import date
 import logging
+import re
 from uuid import uuid4
 
-from fastapi import FastAPI, File, HTTPException, Query, Request, UploadFile
+from fastapi import FastAPI, File, HTTPException, Query, Request, Response, UploadFile
 from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 from starlette.concurrency import run_in_threadpool
@@ -23,6 +24,7 @@ from backend.services.detector import (
     run_ppe_inference,
 )
 from backend.services.file_validation import save_validated_upload
+from backend.services.report_generator import generate_analysis_pdf
 from backend.services.safety_rules import (
     SafetyRuleConfigurationError,
     evaluate_safety,
@@ -214,6 +216,38 @@ def annotated_result(analysis_id: str, download: bool = False):
         annotated_path,
         media_type="image/jpeg",
         filename=filename if download else None,
+    )
+
+
+@app.api_route("/api/analyses/{analysis_id}/report.pdf", methods=["GET", "HEAD"])
+@app.api_route("/api/results/{analysis_id}/report.pdf", methods=["GET", "HEAD"])
+async def analysis_report_pdf(analysis_id: str):
+    record = get_analysis(analysis_id)
+    if record is None:
+        raise HTTPException(status_code=404, detail="Analysis record not found.")
+
+    try:
+        det_info = detector_status()
+    except Exception:
+        det_info = None
+
+    try:
+        pdf_bytes = await run_in_threadpool(generate_analysis_pdf, record, det_info)
+    except Exception:
+        logger.exception("Failed to generate PDF report for analysis %s", analysis_id)
+        raise HTTPException(status_code=500, detail="Failed to generate PDF report.")
+
+    safe_id = re.sub(r"[^a-zA-Z0-9_-]", "_", analysis_id)
+    download_filename = f"VigilantAI_Report_{safe_id}.pdf"
+    return Response(
+        content=pdf_bytes,
+        media_type="application/pdf",
+        headers={
+            "Content-Disposition": f'attachment; filename="{download_filename}"',
+            "Access-Control-Expose-Headers": "Content-Disposition",
+            "Cache-Control": "no-cache, no-store, must-revalidate",
+            "Pragma": "no-cache",
+        },
     )
 
 

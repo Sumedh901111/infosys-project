@@ -118,6 +118,68 @@ function setNotice(element, text, isError = false) {
     element.classList.toggle("error", isError);
 }
 
+async function downloadPdfReport(analysisId, triggerButton, errorElementId) {
+    if (!analysisId) return;
+    const errorEl = errorElementId ? document.getElementById(errorElementId) : null;
+    if (errorEl) setNotice(errorEl, "", false);
+
+    const originalChildren = triggerButton
+        ? Array.from(triggerButton.childNodes).map((node) => node.cloneNode(true))
+        : [];
+    if (triggerButton) {
+        triggerButton.disabled = true;
+        triggerButton.replaceChildren(document.createTextNode("Generating PDF..."));
+    }
+
+    try {
+        const response = await fetch(`/api/analyses/${encodeURIComponent(analysisId)}/report.pdf`);
+        if (!response.ok) {
+            let errorDetail = `Failed to generate PDF report (HTTP ${response.status}).`;
+            try {
+                const errData = await response.json();
+                if (errData && errData.detail) {
+                    errorDetail = errData.detail;
+                }
+            } catch (_) {
+                const text = await response.text();
+                if (text && text.length < 200) errorDetail = text;
+            }
+            throw new Error(errorDetail);
+        }
+
+        let downloadFilename = `VigilantAI_Report_${analysisId}.pdf`;
+        const disposition = response.headers.get("Content-Disposition");
+        if (disposition) {
+            const filenameMatch = disposition.match(/filename\*?=(?:UTF-8'')?["']?([^"';]+)["']?/i);
+            if (filenameMatch && filenameMatch[1]) {
+                downloadFilename = decodeURIComponent(filenameMatch[1].trim());
+            }
+        }
+
+        const blob = await response.blob();
+        const url = window.URL.createObjectURL(blob);
+        const link = document.createElement("a");
+        link.style.display = "none";
+        link.href = url;
+        link.download = downloadFilename;
+        document.body.appendChild(link);
+        link.click();
+        setTimeout(() => {
+            if (link.parentNode) link.parentNode.removeChild(link);
+            window.URL.revokeObjectURL(url);
+        }, 300);
+    } catch (error) {
+        if (errorEl) {
+            setNotice(errorEl, `Could not download PDF report: ${error.message}`, true);
+        }
+    } finally {
+        if (triggerButton) {
+            triggerButton.disabled = false;
+            triggerButton.replaceChildren(...originalChildren);
+        }
+    }
+}
+
 function initHomePage() {
     const heroPhoto = document.getElementById("heroPhoto");
     if (heroPhoto) {
@@ -497,6 +559,16 @@ async function initResultsPage() {
                 }
                 row.append(annotatedCell);
 
+                const reportCell = makeElement("td", "report-cell");
+                const reportBtn = makeElement("button", "button button-muted button-small", "PDF Report");
+                reportBtn.type = "button";
+                reportBtn.title = `Download PDF Report for ${record.original_filename}`;
+                reportBtn.addEventListener("click", () => {
+                    downloadPdfReport(record.analysis_id, reportBtn, "resultsNotice");
+                });
+                reportCell.append(reportBtn);
+                row.append(reportCell);
+
                 const linkCell = makeElement("td");
                 const link = makeElement("a", "text-link", "View →");
                 link.href = `/analysis-detail?id=${encodeURIComponent(record.analysis_id)}`;
@@ -547,6 +619,13 @@ async function initAnalysisDetailPage() {
 
         const workflowLink = document.getElementById("detailWorkflow");
         workflowLink.href = `/workflow?analysis_id=${encodeURIComponent(record.analysis_id)}`;
+
+        const downloadReportBtn = document.getElementById("downloadReportBtn");
+        if (downloadReportBtn) {
+            downloadReportBtn.addEventListener("click", () => {
+                downloadPdfReport(record.analysis_id, downloadReportBtn, "detailError");
+            });
+        }
 
         const detections = Array.isArray(record.detections) ? record.detections : [];
         const detectionList = document.getElementById("detailDetections");
@@ -848,21 +927,6 @@ async function initAnalyticsPage() {
             document.getElementById("metricVideos").textContent = data.videos_analyzed;
             document.getElementById("metricDetections").textContent = data.total_detections;
             document.getElementById("metricFailed").textContent = data.failed_analyses;
-            document.getElementById("metricScoredPeople").textContent = data.scored_person_count;
-            document.getElementById("scoredPeopleNote").textContent =
-                `${data.scored_person_count} scored · ${data.insufficient_person_count} insufficient of ${data.assessed_person_count} assessed`;
-            document.getElementById("metricAveragePersonScore").textContent = Number.isFinite(data.mean_person_score)
-                ? `${Number(data.mean_person_score).toFixed(1)} / 100`
-                : data.safety_rules_configured ? "Insufficient data" : "Not configured";
-            const hasRuleAssessments = data.assessed_analyses_count > 0;
-            document.getElementById("metricViolations").textContent = !data.safety_rules_configured
-                ? "Not configured"
-                : hasRuleAssessments ? data.model_indicated_violation_count : "Insufficient data";
-            document.getElementById("violationsNote").textContent = !data.safety_rules_configured
-                ? "Rules are not configured"
-                : hasRuleAssessments
-                    ? `${data.assessed_analyses_count} rule-evaluated analyses; zero flags is not proof of compliance`
-                    : "No saved person assessments yet";
             document.getElementById("analyticsFilterSummary").textContent =
                 `${data.filtered_analysis_count} matching saved analyses · ${data.completed_analyses} completed · ${data.failed_analyses} failed`;
             libraryNotice.hidden = Boolean(window.Chart);
@@ -918,76 +982,6 @@ async function initAnalyticsPage() {
                 ["#69b6d2"],
                 "Detections",
             );
-            renderChart(
-                "personScore",
-                data.person_score_distribution.map((item) => item.label),
-                data.person_score_distribution.map((item) => item.count),
-                "bar",
-                chartContext(data, `${data.scored_person_count} people with complete evidence; image-local IDs, no tracking`),
-                !data.safety_rules_configured
-                    ? "Not configured: PPE assessment rules are invalid or unavailable."
-                    : `Insufficient data: no person had evidence for every required item among ${data.assessed_person_count} assessed people.`,
-                ["#b2cf73"],
-                "Scored people",
-            );
-            renderChart(
-                "scoreTrend",
-                data.person_score_trend.map((item) => item.date),
-                data.person_score_trend.map((item) => item.average_score),
-                "line",
-                chartContext(data, `${data.scored_person_count} fully assessed people; daily mean of saved scores`),
-                "Insufficient data: no complete person-level scores are saved for these filters.",
-                ["#b2cf73"],
-                "Mean person score",
-            );
-            renderChart(
-                "risk",
-                data.person_risk_distribution.map((item) => item.label),
-                data.person_risk_distribution.map((item) => item.count),
-                "bar",
-                chartContext(data, `${data.assessed_person_count} assessed people; only fully scored people enter risk bands`),
-                "Insufficient data: no complete person-level risk assessments are saved.",
-                ["#4bd8ba", "#f2b45f", "#fb7880"],
-                "Assessed people",
-            );
-            const violationEmptyText = !data.safety_rules_configured
-                ? "Not configured: PPE rules are unavailable."
-                : !hasRuleAssessments
-                    ? "Insufficient data: no saved rule evaluations are available."
-                    : "No explicit high-confidence missing-PPE class flags were saved. Unobserved items are not counted as compliant.";
-            renderChart(
-                "violation",
-                data.violation_distribution.map((item) => item.label),
-                data.violation_distribution.map((item) => item.count),
-                "bar",
-                chartContext(data, `${data.model_indicated_violation_count} explicit rule-evaluated flags`),
-                violationEmptyText,
-                ["#fb7880"],
-                "Explicit model-indicated flags",
-            );
-            const ruleContext = document.getElementById("violationContext");
-            ruleContext.textContent = data.safety_rule_configured
-                ? `Required: ${data.safety_rule_config.required_items.join(", ")} · item confidence ≥ ${data.safety_rule_config.ppe_confidence_threshold} · unique person-box association required`
-                : "PPE scoring rules are not configured.";
-            const queuedAnalyses = data.queued_analyses || [];
-            const queuedList = document.getElementById("queuedAnalyses");
-            const queuedState = document.getElementById("scheduledJobsState");
-            queuedList.replaceChildren(...queuedAnalyses.map((analysis) => {
-                const item = makeElement("li", "queued-analysis");
-                const details = makeElement(
-                    "span",
-                    "",
-                    `${analysis.original_filename} · ${analysis.media_type} · ${analysis.status} · ${formatDate(analysis.created_at)}`,
-                );
-                const link = makeElement("a", "text-link", "Workflow →");
-                link.href = `/workflow?analysis_id=${encodeURIComponent(analysis.analysis_id)}`;
-                item.append(details, link);
-                return item;
-            }));
-            queuedList.hidden = queuedAnalyses.length === 0;
-            queuedState.textContent = queuedAnalyses.length
-                ? `Scheduling is not implemented. Showing ${queuedAnalyses.length} real pending or processing record${queuedAnalyses.length === 1 ? "" : "s"}.`
-                : "Scheduling is not implemented. No pending, queued, or processing analyses are saved.";
         } catch (error) {
             setNotice(errorNotice, error.message, true);
         } finally {

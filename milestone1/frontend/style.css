@@ -857,6 +857,14 @@ select {
     background: #1a262b;
 }
 
+.button-small {
+    min-height: 28px;
+    padding: 0 10px;
+    font-size: 11px;
+    gap: 6px;
+    white-space: nowrap;
+}
+
 .quick-facts {
     display: grid;
     grid-template-columns: repeat(4, minmax(0, 1fr));
@@ -1459,8 +1467,15 @@ td {
 .detail-actions {
     display: flex;
     justify-content: space-between;
+    align-items: center;
     gap: 16px;
     margin: -8px 0 18px;
+}
+
+.detail-actions-right {
+    display: flex;
+    align-items: center;
+    gap: 14px;
 }
 
 .detail-meta-grid {
@@ -1743,6 +1758,28 @@ td {
     gap: 10px;
 }
 
+.metric-grid.analytics-summary-grid {
+    grid-template-columns: repeat(5, minmax(0, 1fr));
+}
+
+@media (max-width: 1050px) {
+    .metric-grid.analytics-summary-grid {
+        grid-template-columns: repeat(3, minmax(0, 1fr));
+    }
+}
+
+@media (max-width: 650px) {
+    .metric-grid.analytics-summary-grid {
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+    }
+}
+
+@media (max-width: 440px) {
+    .metric-grid.analytics-summary-grid {
+        grid-template-columns: 1fr;
+    }
+}
+
 .metric {
     display: grid;
     min-height: 115px;
@@ -1838,6 +1875,10 @@ td {
     grid-template-columns: repeat(2, minmax(0, 1fr));
 }
 
+.analytics-chart-grid > .chart-panel:nth-child(5) {
+    grid-column: 1 / -1;
+}
+
 .chart-context {
     min-height: 28px;
     margin: -6px 0 8px;
@@ -1872,37 +1913,6 @@ td {
     font-size: 11px;
     line-height: 1.55;
     text-align: center;
-}
-
-.assessment-panel,
-.scheduled-jobs {
-    display: grid;
-    align-content: start;
-    gap: 10px;
-}
-
-.assessment-unavailable,
-.scheduled-jobs > p {
-    color: #d9c69f;
-    font-size: 11px;
-    line-height: 1.6;
-}
-
-.scheduled-jobs {
-    grid-template-columns: minmax(0, 1fr) minmax(240px, 2fr);
-    align-items: center;
-    margin-top: 14px;
-    padding: 16px 18px;
-}
-
-.scheduled-jobs h2 {
-    margin-top: 5px;
-    font-size: 15px;
-    font-weight: 600;
-}
-
-.scheduled-jobs > p {
-    color: var(--muted);
 }
 
 [hidden] {
@@ -2137,11 +2147,13 @@ td {
         grid-template-columns: repeat(2, minmax(0, 1fr));
     }
 
-    .analytics-filter-actions,
-    .scheduled-jobs {
+    .analytics-filter-actions {
         align-items: flex-start;
-        grid-template-columns: 1fr;
         flex-direction: column;
+    }
+
+    .analytics-chart-grid > .chart-panel:nth-child(5) {
+        grid-column: auto;
     }
 
     .chart-canvas-wrap {
