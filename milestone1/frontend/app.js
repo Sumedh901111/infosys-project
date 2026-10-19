@@ -524,10 +524,16 @@ async function initResultsPage() {
                     detectionCell.textContent = "No selected PPE classes detected";
                 } else {
                     if (record.media_type === "video") {
-                        const totalDet = detections.length;
-                        const personDetections = detections.filter(d => String(d.class_name).toLowerCase() === "person");
-                        const uniquePeople = new Set(personDetections.map(d => (d.bbox_xyxy || []).join(","))).size;
-                        detectionCell.textContent = `Detections: ${totalDet}, Unique people: ${uniquePeople}`;
+                        // Compute per‑class detection counts
+                        const classCounts = {};
+                        detections.forEach(d => {
+                            const cls = d.class_name || "unknown";
+                            classCounts[cls] = (classCounts[cls] || 0) + 1;
+                        });
+                        const classSummary = Object.entries(classCounts)
+                            .map(([cls, cnt]) => `${cls}: ${cnt}`)
+                            .join(", ");
+                        detectionCell.textContent = `Detections: ${detections.length}, ${classSummary}, Unique workers: unavailable`;
                     } else {
                         const detectionList = document.createElement("ul");
                         detections.forEach((detection) => {
@@ -551,30 +557,32 @@ async function initResultsPage() {
 
                 const annotatedCell = makeElement("td", "annotated-cell");
                 if (record.annotated_filename) {
-                    const annotatedLink = makeElement("a", "", "Open annotated media");
-                    annotatedLink.href = `/api/results/${encodeURIComponent(record.analysis_id)}/annotated`;
-                    annotatedLink.target = "_blank";
-                    annotatedLink.rel = "noopener";
                     if (record.media_type === "video") {
-                        const videoThumb = makeElement("video", "annotated-thumb");
-                        videoThumb.src = annotatedLink.href;
-                        videoThumb.controls = false;
-                        videoThumb.muted = true;
-                        videoThumb.style.maxWidth = "100px";
-                        annotatedLink.replaceChildren(videoThumb);
+                        const videoElm = makeElement("video", "annotated-thumb");
+                        videoElm.src = `/api/results/${encodeURIComponent(record.analysis_id)}/annotated`;
+                        videoElm.controls = true;
+                        videoElm.preload = "metadata";
+                        videoElm.playsInline = true;
+                        videoElm.autoplay = false;
+                        videoElm.muted = false;
+                        videoElm.style.maxWidth = "300px";
+                        annotatedCell.appendChild(videoElm);
                     } else {
+                        const annotatedLink = makeElement("a", "", "Open annotated media");
+                        annotatedLink.href = `/api/results/${encodeURIComponent(record.analysis_id)}/annotated`;
+                        annotatedLink.target = "_blank";
+                        annotatedLink.rel = "noopener";
                         const annotatedImage = makeElement("img", "annotated-thumb");
                         annotatedImage.src = annotatedLink.href;
                         annotatedImage.alt = `PPE detections annotated for ${record.original_filename}`;
                         annotatedImage.loading = "lazy";
-                        annotatedLink.replaceChildren(annotatedImage);
+                        annotatedLink.appendChild(annotatedImage);
+                        annotatedCell.appendChild(annotatedLink);
                     }
-                    annotatedCell.append(annotatedLink);
                 } else {
                     annotatedCell.textContent = "Not generated";
                 }
                 row.append(annotatedCell);
-
                 const reportCell = makeElement("td", "report-cell");
                 // Only show PDF Report button for image analyses
                 if (record.media_type !== "video") {

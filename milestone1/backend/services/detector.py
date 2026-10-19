@@ -273,12 +273,24 @@ def run_ppe_inference(media_path: Path, media_type: str) -> dict:
             fps = cap.get(cv2.CAP_PROP_FPS)
             if not fps or fps != fps:
                 fps = 20.0
+            cap.release()
             writer = None
             for frame_img in annotated_frames:
                 if writer is None:
                     height, width = frame_img.shape[:2]
-                    fourcc = cv2.VideoWriter_fourcc(*"mp4v")
+                    # Try H.264 (avc1) first – widely supported in browsers
+                    fourcc = cv2.VideoWriter_fourcc(*"avc1")
                     writer = cv2.VideoWriter(str(out_path), fourcc, fps, (width, height))
+                    if not writer.isOpened():
+                        # Fallback to mp4v (MPEG-4 Visual)
+                        fourcc = cv2.VideoWriter_fourcc(*"mp4v")
+                        writer = cv2.VideoWriter(str(out_path), fourcc, fps, (width, height))
+                        if not writer.isOpened():
+                            # Final fallback to XVID AVI
+                            fourcc = cv2.VideoWriter_fourcc(*"XVID")
+                            annotated_filename = f"{uuid4().hex}.avi"
+                            out_path = ANNOTATED_DIR / annotated_filename
+                            writer = cv2.VideoWriter(str(out_path), fourcc, fps, (width, height))
                 writer.write(frame_img)
             if writer is not None:
                 writer.release()

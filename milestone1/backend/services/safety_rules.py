@@ -161,6 +161,35 @@ def evaluate_safety(detections: list[dict], media_type: str) -> dict:
             "associated": {item: {"present": [], "missing": []} for item in config["required_items"]},
         })
 
+    # Remove duplicate person detections based on high IoU overlap
+    def _iou(box_a, box_b):
+        x1 = max(box_a[0], box_b[0])
+        y1 = max(box_a[1], box_b[1])
+        x2 = min(box_a[2], box_b[2])
+        y2 = min(box_a[3], box_b[3])
+        inter_w = max(0.0, x2 - x1)
+        inter_h = max(0.0, y2 - y1)
+        inter = inter_w * inter_h
+        area_a = (box_a[2] - box_a[0]) * (box_a[3] - box_a[1])
+        area_b = (box_b[2] - box_b[0]) * (box_b[3] - box_b[1])
+        union = area_a + area_b - inter
+        return inter / union if union > 0 else 0.0
+
+    merged_people = []
+    for person in people:
+        merged = False
+        for existing in merged_people:
+            iou_val = _iou(person["bbox_xyxy"], existing["bbox_xyxy"])
+            if iou_val > 0.5:
+                # Keep the detection with higher confidence as the representative
+                if person["confidence"] > existing["confidence"]:
+                    existing.update(person)
+                merged = True
+                break
+        if not merged:
+            merged_people.append(person)
+    people = merged_people
+
     normalized_positive = {
         item: {_normalize_label(label) for label in labels}
         for item, labels in POSITIVE_CLASSES.items()
@@ -196,12 +225,36 @@ def evaluate_safety(detections: list[dict], media_type: str) -> dict:
         candidates = []
         for person in people:
             person_box = _box({"bbox_xyxy": person["bbox_xyxy"]})
-            if person_box and person_box[0] <= center_x <= person_box[2] and person_box[1] <= center_y <= person_box[3]:
-                candidates.append(person)
-        if len(candidates) != 1:
+            if not person_box:
+                continue
+            # Determine if PPE center lies within person box and compute IoU
+            contains_center = (person_box[0] <= center_x <= person_box[2] and person_box[1] <= center_y <= person_box[3])
+            iou_val = _iou(item_box, person_box)
+            # Collect potential candidates with metrics
+            if contains_center or iou_val > 0.15:
+                candidates.append((person, contains_center, iou_val))
+        # Resolve the best matching person for this PPE detection
+        selected = None
+        # Prefer candidates where the PPE center is inside the person box
+        containment = [c for c in candidates if c[1]]
+        if len(containment) == 1:
+            selected = containment[0][0]
+        elif len(containment) > 1:
+            # Choose the person with highest confidence among containment matches
+            selected = max(containment, key=lambda c: c[0]["confidence"])[0]
+        else:
+            # No containment; fallback to IoU > 0.15
+            iou_candidates = [c for c in candidates if c[2] > 0.15]
+            if len(iou_candidates) == 1:
+                selected = iou_candidates[0][0]
+            elif len(iou_candidates) > 1:
+                # Choose the person with highest confidence among IoU candidates
+                selected = max(iou_candidates, key=lambda c: c[0]["confidence"])[0]
+        if selected is None:
             result["unassigned_detection_count"] += 1
             continue
-        candidates[0]["associated"][item_name][evidence_type].append(_evidence(detection))
+        selected["associated"][item_name][evidence_type].append(_evidence(detection))
+
 
     if not people:
         result["status"] = "insufficient_data"

@@ -818,10 +818,24 @@ def generate_analysis_pdf(record: dict, detector_info: dict | None = None) -> by
                 p_conf_str = f"{float(p_conf)*100:.1f}%" if isinstance(p_conf, (int, float)) else "N/A"
                 p_box = p.get("person_bbox_xyxy")
                 p_box_str = f"[{p_box[0]:.1f}, {p_box[1]:.1f}, {p_box[2]:.1f}, {p_box[3]:.1f}]" if isinstance(p_box, (list, tuple)) and len(p_box) == 4 else "N/A"
-                p_status = str(p.get("status", "unknown")).replace("_", " ").capitalize()
+                # Map internal status to friendly display, handling insufficient evidence
+                raw_status = p.get("status", "unknown")
+                if isinstance(raw_status, str) and raw_status.upper() in {"INSUFFICIENT_DATA", "INSUFFICIENT_EVIDENCE"}:
+                    p_status = "Needs Review"
+                else:
+                    p_status = str(raw_status).replace("_", " ").capitalize()
                 raw_score = p.get("safety_score")
-                score_str = f"{raw_score:.1f} / 100" if isinstance(raw_score, (int, float)) else "Withheld (insufficient data)"
-                risk_lvl = str(p.get("risk_level", "unknown")).upper()
+                # Show user-friendly label when score is unavailable
+                if isinstance(raw_score, (int, float)):
+                    score_str = f"{raw_score:.1f} / 100"
+                else:
+                    score_str = "Not assessed"
+                # Map risk level similarly, handling insufficient evidence
+                raw_risk = p.get("risk_level", "unknown")
+                if isinstance(raw_risk, str) and raw_risk.upper() in {"INSUFFICIENT_DATA", "INSUFFICIENT_EVIDENCE"}:
+                    risk_lvl = "Undetermined"
+                else:
+                    risk_lvl = str(raw_risk).upper()
 
                 person_rows.append([
                     Paragraph(f"<b>{p_id}</b>", table_cell_style),
