@@ -1,0 +1,5 @@
+VigilantAI Fall Protection Operating Standard.
+Section 1: Mandatory Guardrail and Harness Requirements.
+All workers operating at heights exceeding 2.0 meters must wear a full-body arrest harness anchored to an engineered tie-off point capable of sustaining 22 kN.
+Section 2: Daily Scaffold Inspection Protocol.
+Scaffold platforms must have toe-boards, mid-rails, and top-rails installed. Visual tags (Green: Inspected and Safe; Red: Unsafe, Do Not Use) must be signed by the competent site inspector every morning prior to work commencement.

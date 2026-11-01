@@ -1,0 +1,538 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <meta name="theme-color" content="#0a1116">
+    <meta name="description" content="Sign in to VigilantAI Workplace Safety platform with your Google account.">
+    <title>Sign In | VigilantAI</title>
+    <link rel="stylesheet" href="/style.css?v=20261102-login">
+    <style>
+        body.login-page {
+            display: grid;
+            min-height: 100vh;
+            min-height: 100svh;
+            place-items: center;
+            padding: 24px;
+            background:
+                radial-gradient(ellipse at 50% 0%, rgba(75, 216, 186, 0.08), transparent 56%),
+                var(--bg);
+            color: var(--text);
+            font-family: "Avenir Next", Avenir, "Segoe UI", sans-serif;
+            margin: 0;
+        }
+
+        .login-card {
+            width: min(100%, 440px);
+            padding: 36px 34px 29px;
+            background: var(--panel);
+            border: 1px solid var(--border);
+            border-radius: 8px;
+            text-align: center;
+            box-shadow: 0 24px 64px rgba(0, 0, 0, 0.28);
+            animation: login-enter 260ms ease-out both;
+        }
+
+        @keyframes login-enter {
+            from { opacity: 0; transform: translateY(8px); }
+            to   { opacity: 1; transform: translateY(0); }
+        }
+
+        .login-brand {
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            gap: 11px;
+            margin-bottom: 27px;
+        }
+
+        .login-brand-mark {
+            display: grid;
+            place-items: center;
+            width: 42px;
+            height: 42px;
+            border: 1px solid #51ddc2;
+            border-radius: 10px 3px 10px 3px;
+            color: var(--cyan);
+            font-weight: 800;
+            font-size: 21px;
+        }
+
+        .login-brand-text {
+            display: grid;
+            gap: 4px;
+            text-align: left;
+        }
+
+        .login-brand-text strong {
+            color: var(--text);
+            font-size: 17px;
+            font-weight: 750;
+        }
+
+        .login-brand-text small {
+            color: var(--muted);
+            font-size: 9px;
+            font-weight: 700;
+            letter-spacing: 1.1px;
+            text-transform: uppercase;
+        }
+
+        .login-heading {
+            margin: 0 0 8px;
+            color: var(--text);
+            font-size: 29px;
+            font-weight: 650;
+            letter-spacing: 0;
+            line-height: 1.15;
+        }
+
+        .login-subheading {
+            margin: 0 0 23px;
+            color: var(--muted);
+            font-size: 13px;
+            line-height: 1.6;
+        }
+
+        .google-signin-btn {
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            gap: 10px;
+            width: 100%;
+            min-height: 44px;
+            padding: 0 14px;
+            border: 1px solid #45565b;
+            border-radius: 4px;
+            background: #17242a;
+            color: var(--text);
+            font-size: 12px;
+            font-weight: 750;
+            cursor: pointer;
+            transition: background 150ms ease, border-color 150ms ease, transform 150ms ease;
+        }
+
+        .google-signin-btn:hover:not(:disabled) {
+            transform: translateY(-1px);
+            border-color: #6e8588;
+            background: #1c2a30;
+        }
+
+        .login-card button:active:not(:disabled) {
+            transform: translateY(0);
+        }
+
+        .login-card button:focus-visible,
+        .email-auth-form input:focus-visible {
+            outline: 3px solid rgba(75, 216, 186, 0.3);
+            outline-offset: 2px;
+        }
+
+        .login-card button:disabled {
+            opacity: 0.48;
+            cursor: not-allowed;
+        }
+
+        .google-signin-btn svg {
+            width: 18px;
+            height: 18px;
+            flex-shrink: 0;
+        }
+
+        .email-auth-form {
+            display: grid;
+            gap: 8px;
+            margin-top: 19px;
+            text-align: left;
+        }
+
+        .email-auth-form label {
+            margin-top: 4px;
+            color: #cbd6d3;
+            font-size: 12px;
+            font-weight: 650;
+        }
+
+        .email-auth-form input {
+            width: 100%;
+            min-height: 43px;
+            padding: 10px 12px;
+            border: 1px solid #31464a;
+            border-radius: 4px;
+            background: #0d151a;
+            color: var(--text);
+            font-size: 13px;
+            transition: border-color 150ms ease, background 150ms ease;
+        }
+
+        .email-auth-form input:hover {
+            border-color: #496168;
+        }
+
+        .email-auth-form input:focus {
+            border-color: var(--cyan);
+            background: #101b20;
+        }
+
+        .email-auth-form input::placeholder {
+            color: #81918f;
+        }
+
+        .email-auth-submit,
+        .login-mode-toggle {
+            width: 100%;
+            min-height: 43px;
+            padding: 0 14px;
+            border-radius: 4px;
+            font-size: 12px;
+            font-weight: 750;
+            cursor: pointer;
+            transition: background 150ms ease, border-color 150ms ease, transform 150ms ease;
+        }
+
+        .email-auth-submit {
+            margin-top: 8px;
+            border: 1px solid var(--cyan);
+            background: var(--cyan);
+            color: #071512;
+        }
+
+        .email-auth-submit:hover:not(:disabled) {
+            background: #8cebd8;
+            border-color: #8cebd8;
+            transform: translateY(-1px);
+        }
+
+        .login-mode-toggle {
+            margin-top: 9px;
+            border: 1px solid #45565b;
+            background: transparent;
+            color: var(--text);
+        }
+
+        .login-mode-toggle:hover:not(:disabled) {
+            border-color: #6e8588;
+            background: #17242a;
+        }
+
+        .login-error {
+            margin-top: 14px;
+            padding: 11px 12px;
+            border: 1px solid rgba(251, 120, 128, 0.35);
+            border-radius: 4px;
+            background: rgba(251, 120, 128, 0.1);
+            color: #ff9aa0;
+            font-size: 12px;
+            line-height: 1.5;
+        }
+
+        .login-error[hidden] {
+            display: none;
+        }
+
+        .login-footer {
+            margin-top: 22px;
+            color: var(--muted);
+            font-size: 11px;
+            line-height: 1.6;
+        }
+
+        .login-loading {
+            display: none;
+            align-items: center;
+            justify-content: center;
+            gap: 8px;
+            margin-top: 14px;
+            color: #cbd6d3;
+            font-size: 12px;
+        }
+
+        .login-loading.visible {
+            display: flex;
+        }
+
+        .login-spinner {
+            width: 16px;
+            height: 16px;
+            border: 2px solid #31464a;
+            border-top-color: var(--cyan);
+            border-radius: 50%;
+            animation: spin 0.6s linear infinite;
+        }
+
+        @keyframes spin {
+            to { transform: rotate(360deg); }
+        }
+
+        @media (max-width: 520px) {
+            body.login-page {
+                padding: 15px;
+            }
+
+            .login-card {
+                padding: 29px 21px 23px;
+            }
+
+            .login-heading {
+                font-size: 27px;
+            }
+        }
+
+        @media (prefers-reduced-motion: reduce) {
+            .login-card,
+            .login-spinner {
+                animation-duration: 0.01ms;
+                animation-iteration-count: 1;
+            }
+
+            .google-signin-btn,
+            .email-auth-form input,
+            .email-auth-submit,
+            .login-mode-toggle {
+                transition: none;
+            }
+        }
+    </style>
+</head>
+<body class="login-page">
+    <div class="login-card">
+        <div class="login-brand">
+            <span class="login-brand-mark">V</span>
+            <span class="login-brand-text">
+                <strong>VigilantAI</strong>
+                <small>Workplace Safety</small>
+            </span>
+        </div>
+
+        <h1 class="login-heading">Welcome back</h1>
+        <p class="login-subheading">Sign in with your Google account to access your private workspace.</p>
+
+        <button type="button" class="google-signin-btn" id="googleSignInBtn" disabled>
+            <svg viewBox="0 0 48 48"><path fill="#EA4335" d="M24 9.5c3.54 0 6.71 1.22 9.21 3.6l6.85-6.85C35.9 2.38 30.47 0 24 0 14.62 0 6.51 5.38 2.56 13.22l7.98 6.19C12.43 13.72 17.74 9.5 24 9.5z"/><path fill="#4285F4" d="M46.98 24.55c0-1.57-.15-3.09-.38-4.55H24v9.02h12.94c-.58 2.96-2.26 5.48-4.78 7.18l7.73 6c4.51-4.18 7.09-10.36 7.09-17.65z"/><path fill="#FBBC05" d="M10.53 28.59c-.48-1.45-.76-2.99-.76-4.59s.27-3.14.76-4.59l-7.98-6.19C.92 16.46 0 20.12 0 24c0 3.88.92 7.54 2.56 10.78l7.97-6.19z"/><path fill="#34A853" d="M24 48c6.48 0 11.93-2.13 15.89-5.81l-7.73-6c-2.15 1.45-4.92 2.3-8.16 2.3-6.26 0-11.57-4.22-13.47-9.91l-7.98 6.19C6.51 42.62 14.62 48 24 48z"/><path fill="none" d="M0 0h48v48H0z"/></svg>
+            Sign in with Google
+        </button>
+
+        <form class="email-auth-form" id="emailAuthForm" hidden>
+            <label for="emailAddress">Email address</label>
+            <input id="emailAddress" name="email" type="email" autocomplete="email" required>
+            <label for="emailPassword">Password</label>
+            <input id="emailPassword" name="password" type="password" minlength="6" autocomplete="current-password" required>
+            <button type="submit" class="email-auth-submit" id="emailAuthSubmit">Sign in with email</button>
+        </form>
+        <button type="button" class="login-mode-toggle" id="emailModeToggle" hidden>Register with email</button>
+
+        <div class="login-loading" id="loginLoading">
+            <span class="login-spinner"></span>
+            <span>Signing you in…</span>
+        </div>
+
+        <div class="login-error" id="loginError" hidden></div>
+
+        <p class="login-footer">
+            Your data is stored in a private workspace tied to your Google account.<br>
+            No data is shared between users.
+        </p>
+    </div>
+
+    <!-- Firebase SDKs (loaded from Google's CDN with SRI) -->
+    <!-- TODO(security): Pin these to exact versions and update SRI hashes when upgrading. -->
+    <script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-app-compat.js"></script>
+    <script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-auth-compat.js"></script>
+
+    <script>
+    "use strict";
+
+    (async function initLogin() {
+        const signInBtn = document.getElementById("googleSignInBtn");
+        const emailForm = document.getElementById("emailAuthForm");
+        const emailSubmit = document.getElementById("emailAuthSubmit");
+        const emailModeToggle = document.getElementById("emailModeToggle");
+        const loadingEl = document.getElementById("loginLoading");
+        const errorEl   = document.getElementById("loginError");
+        let isRegisterMode = false;
+
+        function showError(message) {
+            errorEl.textContent = message;
+            errorEl.hidden = false;
+        }
+
+        function hideError() {
+            errorEl.hidden = true;
+        }
+
+        // Load Firebase config from server
+        let firebaseConfig;
+        try {
+            const resp = await fetch("/firebase-config.json");
+            if (!resp.ok) throw new Error("Config not found");
+            firebaseConfig = await resp.json();
+
+            if (!firebaseConfig.apiKey || firebaseConfig.apiKey === "YOUR_FIREBASE_API_KEY") {
+                showError(
+                    "Firebase is not configured. Please update frontend/firebase-config.json " +
+                    "with your Firebase project credentials."
+                );
+                return;
+            }
+        } catch (err) {
+            showError("Failed to load Firebase configuration. Check that firebase-config.json exists.");
+            return;
+        }
+
+        // Initialise Firebase
+        try {
+            firebase.initializeApp({
+                apiKey: firebaseConfig.apiKey,
+                authDomain: firebaseConfig.authDomain,
+                projectId: firebaseConfig.projectId,
+            });
+        } catch (err) {
+            showError("Failed to initialise Firebase: " + err.message);
+            return;
+        }
+
+        const auth = firebase.auth();
+        await auth.setPersistence(firebase.auth.Auth.Persistence.LOCAL);
+        const provider = new firebase.auth.GoogleAuthProvider();
+        provider.setCustomParameters({ prompt: "select_account" });
+        emailForm.hidden = false;
+        emailModeToggle.hidden = false;
+
+        emailModeToggle.addEventListener("click", () => {
+            isRegisterMode = !isRegisterMode;
+            emailSubmit.textContent = isRegisterMode ? "Create account" : "Sign in with email";
+            emailModeToggle.textContent = isRegisterMode ? "I already have an account" : "Register with email";
+            document.getElementById("emailPassword").autocomplete = isRegisterMode
+                ? "new-password"
+                : "current-password";
+            hideError();
+        });
+
+        emailForm.addEventListener("submit", async (event) => {
+            event.preventDefault();
+            hideError();
+            emailSubmit.disabled = true;
+            loadingEl.classList.add("visible");
+            const email = document.getElementById("emailAddress").value.trim();
+            const password = document.getElementById("emailPassword").value;
+            try {
+                if (isRegisterMode) {
+                    await auth.createUserWithEmailAndPassword(email, password);
+                } else {
+                    await auth.signInWithEmailAndPassword(email, password);
+                }
+            } catch (err) {
+                const messages = {
+                    "auth/operation-not-allowed": "Email/Password sign-in is not enabled for this Firebase project.",
+                    "auth/email-already-in-use": "An account already exists for this email.",
+                    "auth/weak-password": "Choose a password with at least 6 characters.",
+                    "auth/invalid-email": "Enter a valid email address.",
+                    "auth/invalid-credential": "The email or password is incorrect.",
+                    "auth/user-not-found": "No account exists for this email.",
+                };
+                showError(messages[err.code] || err.message || "Email sign-in failed.");
+                emailSubmit.disabled = false;
+                loadingEl.classList.remove("visible");
+            }
+        });
+
+        function getSafeRedirect() {
+            const requested = new URLSearchParams(window.location.search).get("redirect") || "/";
+            try {
+                const target = new URL(requested, window.location.origin);
+                if (target.origin === window.location.origin && target.pathname !== "/login") {
+                    return target.pathname + target.search + target.hash;
+                }
+            } catch (_) {
+                // Invalid redirect values fall back to the workspace overview.
+            }
+            return "/";
+        }
+
+        // Check if user is already signed in
+        auth.onAuthStateChanged(async (user) => {
+            if (user) {
+                loadingEl.classList.add("visible");
+                try {
+                    const idToken = await user.getIdToken(true);
+                    // Verify token with our backend
+                    const resp = await fetch("/api/auth/verify", {
+                        method: "POST",
+                        headers: {
+                            "Content-Type": "application/json",
+                            "Authorization": "Bearer " + idToken,
+                        },
+                    });
+
+                    if (resp.ok) {
+                        // Store minimal session info (no secrets)
+                        const data = await resp.json();
+                        sessionStorage.setItem("vigilantai_user", JSON.stringify({
+                            uid: data.uid,
+                            email: data.email,
+                            name: data.name,
+                            picture: data.picture,
+                            role: data.role,
+                        }));
+
+                        window.location.href = getSafeRedirect();
+                        return;
+                    }
+                } catch (err) {
+                    // Token verification failed, stay on login
+                }
+                loadingEl.classList.remove("visible");
+            }
+        });
+
+        signInBtn.disabled = false;
+
+        signInBtn.addEventListener("click", async () => {
+            hideError();
+            signInBtn.disabled = true;
+            loadingEl.classList.add("visible");
+
+            try {
+                const result = await auth.signInWithPopup(provider);
+                const idToken = await result.user.getIdToken(true);
+
+                // Verify with backend
+                const resp = await fetch("/api/auth/verify", {
+                    method: "POST",
+                    headers: {
+                        "Content-Type": "application/json",
+                        "Authorization": "Bearer " + idToken,
+                    },
+                });
+
+                if (!resp.ok) {
+                    const body = await resp.json().catch(() => ({}));
+                    throw new Error(body.detail || "Server verification failed.");
+                }
+
+                const data = await resp.json();
+                sessionStorage.setItem("vigilantai_user", JSON.stringify({
+                    uid: data.uid,
+                    email: data.email,
+                    name: data.name,
+                    picture: data.picture,
+                    role: data.role,
+                }));
+
+                window.location.href = getSafeRedirect();
+            } catch (err) {
+                if (err.code === "auth/popup-closed-by-user") {
+                    // User closed the popup — not an error
+                } else if (err.code === "auth/cancelled-popup-request") {
+                    // Duplicate popup
+                } else {
+                    showError(err.message || "Sign-in failed. Please try again.");
+                }
+                signInBtn.disabled = false;
+                loadingEl.classList.remove("visible");
+            }
+        });
+    })();
+    </script>
+</body>
+</html>

@@ -1,0 +1,53 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <meta name="theme-color" content="#0a1116">
+    <title>Analytics | VigilantAI</title>
+    <link rel="stylesheet" href="/style.css?v=20261018-2">
+    <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.8/dist/chart.umd.min.js" defer></script>
+    <script src="/app.js?v=20261018-2" defer></script>
+</head>
+<body data-page="analytics">
+    <div class="app-shell">
+        <aside class="side-rail">
+            <a class="brand" href="/" aria-label="VigilantAI overview"><span class="brand-mark">V</span><span class="brand-copy"><strong>VigilantAI</strong><small>WORKPLACE SAFETY</small></span></a>
+            <nav class="primary-nav" aria-label="Main navigation">
+                <a href="/" data-route="home"><span>Overview</span></a><a href="/upload" data-route="upload"><span>Upload media</span></a><a href="/workflow" data-route="workflow"><span>Safety workflow</span></a><a href="/results" data-route="results"><span>Results</span></a><a href="/analytics" data-route="analytics"><span>Analytics</span></a>
+            </nav>
+            <div class="rail-footer"><span class="status-dot"></span><span id="railStatus">Checking system</span></div>
+        </aside>
+        <main class="page-main">
+            <header class="page-head"><div><p class="kicker">MEASURED FROM SAVED RECORDS</p><h1>Analytics</h1><p class="page-summary">Interactive views of persisted analyses and real model detections.</p></div><button type="button" class="button button-muted" id="refreshAnalytics">Refresh data</button></header>
+            <section class="panel analytics-filters" aria-label="Analytics filters">
+                <div class="analytics-filter-grid">
+                    <label>Start date<input type="date" id="analyticsStartDate"></label>
+                    <label>End date<input type="date" id="analyticsEndDate"></label>
+                    <label>Media type<select id="analyticsMediaType"><option value="">All media</option><option value="image">Images</option><option value="video">Videos</option></select></label>
+                    <label>Analysis status<select id="analyticsStatus"><option value="">All statuses</option><option value="completed">Completed</option><option value="failed">Failed</option><option value="processing">Processing</option><option value="pending">Pending</option><option value="queued">Queued</option></select></label>
+                    <label>PPE class<select id="analyticsClass"><option value="">All classes</option></select></label>
+                </div>
+                <div class="analytics-filter-actions"><p id="analyticsFilterSummary" class="muted-copy">Loading saved analytics...</p><button type="button" class="button button-primary" id="applyAnalyticsFilters">Apply filters</button></div>
+                <p id="analyticsError" class="notice error" role="alert" hidden></p>
+            </section>
+            <p id="chartLibraryNotice" class="notice error" hidden>Interactive charts could not load. Check the network connection to the chart library and refresh.</p>
+            <section class="metric-grid analytics-summary-grid" aria-label="Filtered analysis totals">
+                <article class="metric"><span>Completed analyses</span><strong id="metricAnalyses">--</strong><small>Successful inference in filter</small></article>
+                <article class="metric"><span>Images analyzed</span><strong id="metricImages">--</strong><small>Completed image records</small></article>
+                <article class="metric"><span>Videos analyzed</span><strong id="metricVideos">--</strong><small>Completed video records</small></article>
+                <article class="metric"><span>Detected objects</span><strong id="metricDetections">--</strong><small>Persisted model detections</small></article>
+                <article class="metric"><span>Failed analyses</span><strong id="metricFailed">--</strong><small>Failures in selected records</small></article>
+            </section>
+            <section class="chart-grid analytics-chart-grid">
+                <article class="panel chart-panel"><div class="panel-heading"><div><p class="kicker">PPE CLASSES</p><h2>Detection distribution</h2></div></div><p id="classContext" class="chart-context"></p><div class="chart-canvas-wrap"><canvas id="classChart" role="img" aria-label="Vertical bar chart of actual PPE detections"></canvas><p id="classEmpty" class="chart-empty" hidden>No matching saved PPE detections for these filters.</p></div></article>
+                <article class="panel chart-panel"><div class="panel-heading"><div><p class="kicker">ACTIVITY</p><h2>Successful analyses per day</h2></div></div><p id="activityContext" class="chart-context"></p><div class="chart-canvas-wrap"><canvas id="activityChart" role="img" aria-label="Line chart of completed analyses over time"></canvas><p id="activityEmpty" class="chart-empty" hidden>No completed analyses in this date range.</p></div></article>
+                <article class="panel chart-panel"><div class="panel-heading"><div><p class="kicker">MEDIA MIX</p><h2>Images versus videos</h2></div></div><p id="mediaContext" class="chart-context"></p><div class="chart-canvas-wrap chart-canvas-donut"><canvas id="mediaChart" role="img" aria-label="Donut chart of completed image and video analyses"></canvas><p id="mediaEmpty" class="chart-empty" hidden>No completed image or video analyses for these filters.</p></div></article>
+                <article class="panel chart-panel"><div class="panel-heading"><div><p class="kicker">JOB STATUS</p><h2>Analysis status</h2></div></div><p id="statusContext" class="chart-context">Includes saved pending/processing records when present.</p><div class="chart-canvas-wrap chart-canvas-donut"><canvas id="statusChart" role="img" aria-label="Doughnut chart of saved analysis statuses"></canvas><p id="statusEmpty" class="chart-empty" hidden>No saved analysis records match these filters.</p></div></article>
+                <article class="panel chart-panel"><div class="panel-heading"><div><p class="kicker">MODEL CONFIDENCE</p><h2>Detection confidence distribution</h2></div></div><p id="confidenceContext" class="chart-context"></p><div class="chart-canvas-wrap"><canvas id="confidenceChart" role="img" aria-label="Histogram of saved YOLOv8 detection confidence scores"></canvas><p id="confidenceEmpty" class="chart-empty" hidden>No saved confidence scores for these filters.</p></div></article>
+            </section>
+            <footer class="page-footer">Charts use filtered saved records only. Pending and processing jobs appear in status when persisted; they are excluded from completed detection metrics.</footer>
+        </main>
+    </div>
+</body>
+</html>

@@ -1,0 +1,273 @@
+from __future__ import annotations
+
+import importlib
+import subprocess
+import sys
+import time
+from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
+from threading import Barrier, Lock
+from types import ModuleType, SimpleNamespace
+
+import pytest
+from fastapi import HTTPException
+from fastapi.testclient import TestClient
+from firebase_admin import auth as firebase_auth
+
+from backend import auth
+from backend.documind import vector_store
+
+
+def _fake_firebase_sdk(monkeypatch, key_path: Path, *, existing_app=None):
+    state = {"app": existing_app}
+    counts = {"initialize": 0, "lookup": 0}
+    state_lock = Lock()
+
+    class FakeFirebaseAuth:
+        @staticmethod
+        def get_user_by_email(email, app):
+            with state_lock:
+                counts["lookup"] += 1
+            time.sleep(0.02)
+            assert email == "admin@example.test"
+            return SimpleNamespace(uid="admin-uid")
+
+    class FakeCredentials:
+        @staticmethod
+        def Certificate(_path):
+            return SimpleNamespace(project_id="test-project")
+
+    fake_sdk = ModuleType("firebase_admin")
+    fake_sdk.auth = FakeFirebaseAuth
+    fake_sdk.credentials = FakeCredentials
+
+    def get_app():
+        if state["app"] is None:
+            raise ValueError("The default Firebase app does not exist")
+        return state["app"]
+
+    def initialize_app(_credential):
+        with state_lock:
+            counts["initialize"] += 1
+            if state["app"] is not None:
+                raise ValueError("The default Firebase app already exists")
+            state["app"] = SimpleNamespace(project_id="test-project")
+            return state["app"]
+
+    fake_sdk.get_app = get_app
+    fake_sdk.initialize_app = initialize_app
+    monkeypatch.setitem(sys.modules, "firebase_admin", fake_sdk)
+    monkeypatch.setenv("FIREBASE_SA_KEY_PATH", str(key_path))
+    monkeypatch.setenv("FIREBASE_ADMIN_EMAIL", "admin@example.test")
+    monkeypatch.delenv("FIREBASE_ADMIN_UID", raising=False)
+    monkeypatch.setattr(auth, "_firebase_app", None)
+    monkeypatch.setattr(auth, "_admin_uid", None)
+    monkeypatch.setattr(auth, "_initialisation_error", None)
+    return counts
+
+
+def _make_key_file(tmp_path: Path) -> Path:
+    key_path = tmp_path / "service-account.json"
+    key_path.write_text("test credential placeholder", encoding="utf-8")
+    key_path.chmod(0o600)
+    return key_path
+
+
+def test_firebase_initialization_is_repeated_and_thread_safe(monkeypatch, tmp_path):
+    key_path = _make_key_file(tmp_path)
+    counts = _fake_firebase_sdk(monkeypatch, key_path)
+    workers = 12
+    start = Barrier(workers)
+
+    def initialize():
+        start.wait(timeout=5)
+        return auth.is_auth_enabled()
+
+    with ThreadPoolExecutor(max_workers=workers) as executor:
+        results = list(executor.map(lambda _: initialize(), range(workers)))
+
+    auth._init_firebase()
+    assert results == [True] * workers
+    assert auth.get_admin_uid() == "admin-uid"
+    assert counts == {"initialize": 1, "lookup": 1}
+
+
+def test_firebase_initialization_reuses_matching_default_app(monkeypatch, tmp_path):
+    key_path = _make_key_file(tmp_path)
+    existing_app = SimpleNamespace(project_id="test-project")
+    counts = _fake_firebase_sdk(monkeypatch, key_path, existing_app=existing_app)
+
+    assert auth.is_auth_enabled()
+    assert auth._firebase_app is existing_app
+    assert counts == {"initialize": 0, "lookup": 1}
+
+
+def test_verify_id_token_accepts_valid_token(monkeypatch):
+    claims = {"uid": "user-uid", "email": "user@example.test"}
+    monkeypatch.setattr(auth, "_firebase_app", object())
+    monkeypatch.setattr(auth, "_admin_uid", "admin-uid")
+    monkeypatch.setattr(auth, "_init_firebase", lambda: None)
+    monkeypatch.setattr(firebase_auth, "verify_id_token", lambda token, app: claims)
+
+    assert auth.verify_id_token("valid-token") == claims
+
+
+@pytest.mark.parametrize(
+    ("firebase_error", "detail"),
+    [
+        (firebase_auth.InvalidIdTokenError("invalid"), "Invalid authentication token."),
+        (firebase_auth.ExpiredIdTokenError("expired", None), "Token has expired. Please sign in again."),
+    ],
+)
+def test_verify_id_token_rejects_invalid_and_expired_tokens(
+    monkeypatch, firebase_error, detail
+):
+    monkeypatch.setattr(auth, "_firebase_app", object())
+    monkeypatch.setattr(auth, "_admin_uid", "admin-uid")
+    monkeypatch.setattr(auth, "_init_firebase", lambda: None)
+
+    def reject_token(_token, app):
+        raise firebase_error
+
+    monkeypatch.setattr(firebase_auth, "verify_id_token", reject_token)
+    with pytest.raises(HTTPException) as error:
+        auth.verify_id_token("bad-token")
+    assert error.value.status_code == 401
+    assert error.value.detail == detail
+
+
+def _load_api_module_without_opening_chroma():
+    original_is_ready = vector_store.is_ready
+    vector_store.is_ready = lambda: True
+    try:
+        module = importlib.import_module("backend.main")
+    finally:
+        vector_store.is_ready = original_is_ready
+    module.is_ready = original_is_ready
+    return module
+
+
+@pytest.fixture
+def api_client(monkeypatch):
+    api = _load_api_module_without_opening_chroma()
+    monkeypatch.setattr(api, "ensure_vector_store_ready", lambda: None)
+    monkeypatch.setattr(api, "ownership_schema_ready", lambda: True)
+    with TestClient(api.app) as client:
+        yield api, client
+
+
+def test_login_route_and_query_destination(api_client):
+    _api, client = api_client
+    response = client.get("/login?redirect=%2Fanalysis%2Fabc%3Ftab%3Devents")
+    assert response.status_code == 200
+    assert "Sign in with Google" in response.text
+    assert 'get("redirect")' in response.text
+    assert "window.location.href = getSafeRedirect()" in response.text
+
+
+@pytest.mark.parametrize(
+    ("search", "expected"),
+    [
+        ("?redirect=%2Fanalysis%2Fabc%3Ftab%3Devents", "/analysis/abc?tab=events"),
+        ("?redirect=https%3A%2F%2Fevil.example%2F", "/"),
+    ],
+)
+def test_login_redirect_destination_is_safe(search, expected):
+    login_html = Path("frontend/login.html").read_text(encoding="utf-8")
+    function_start = login_html.index("        function getSafeRedirect() {")
+    function_end = login_html.index("\n        }", function_start) + len("\n        }")
+    function_source = login_html[function_start:function_end]
+    script = (
+        f'const window = {{ location: {{ search: {search!r}, '
+        'origin: "https://vigilantai.test" } };\n'
+        f"{function_source}\n"
+        "process.stdout.write(getSafeRedirect());"
+    )
+    result = subprocess.run(
+        ["node", "-e", script], check=True, capture_output=True, text=True
+    )
+    assert result.stdout == expected
+
+
+def test_auth_status_verify_and_private_api_authentication(monkeypatch, api_client):
+    api, client = api_client
+    monkeypatch.setattr(api, "is_auth_enabled", lambda: True)
+    status = client.get("/api/auth/status")
+    assert status.status_code == 200
+    assert status.json() == {"auth_required": True, "auth_enabled": True, "ownership_ready": True}
+
+    claims = {"uid": "admin-uid", "email": "admin@example.test"}
+    monkeypatch.setattr(auth, "_firebase_app", object())
+    monkeypatch.setattr(auth, "_admin_uid", "admin-uid")
+    monkeypatch.setattr(auth, "_init_firebase", lambda: None)
+    monkeypatch.setattr(firebase_auth, "verify_id_token", lambda token, app: claims)
+    verified = client.post("/api/auth/verify", headers={"Authorization": "Bearer valid-token"})
+    assert verified.status_code == 200
+    assert verified.json()["uid"] == "admin-uid"
+    assert verified.json()["role"] == "admin"
+
+    private_response = client.get("/api/results")
+    assert private_response.status_code == 401
+
+
+def test_document_upload_response_does_not_expose_filesystem_path(monkeypatch, api_client):
+    api, client = api_client
+    claims = {"uid": "admin-uid", "email": "admin@example.test"}
+    monkeypatch.setattr(auth, "_firebase_app", object())
+    monkeypatch.setattr(auth, "_admin_uid", "admin-uid")
+    monkeypatch.setattr(auth, "_init_firebase", lambda: None)
+    monkeypatch.setattr(firebase_auth, "verify_id_token", lambda token, app: claims)
+
+    async def fake_upload(_file, owner_uid):
+        assert owner_uid == "admin-uid"
+        return {
+            "stored_name": "opaque-document-id.txt",
+            "filename": "policy.txt",
+            "path": "/private/server/path/policy.txt",
+        }
+
+    monkeypatch.setattr(api, "save_uploaded_document", fake_upload)
+    response = client.post(
+        "/api/documents/upload",
+        headers={"Authorization": "Bearer valid-token"},
+        files={"file": ("policy.txt", b"test", "text/plain")},
+    )
+
+    assert response.status_code == 200
+    assert response.json()["stored_name"] == "opaque-document-id.txt"
+    assert "path" not in response.json()
+    assert "/private/server/path" not in response.text
+
+
+def test_second_user_cannot_access_admin_analysis_or_document_routes(monkeypatch, api_client):
+    api, client = api_client
+    monkeypatch.setattr(auth, "_firebase_app", object())
+    monkeypatch.setattr(auth, "_admin_uid", "admin-uid")
+    monkeypatch.setattr(auth, "_init_firebase", lambda: None)
+    monkeypatch.setattr(
+        auth,
+        "verify_id_token",
+        lambda token: {"uid": "second-user-uid", "email": "second@example.test"},
+    )
+    monkeypatch.setattr(api, "get_analysis", lambda analysis_id: {
+        "analysis_id": analysis_id,
+        "owner_uid": "admin-uid",
+        "annotated_filename": "private-annotation.jpg",
+    })
+    monkeypatch.setattr(api, "get_document_record", lambda stored_name: {
+        "stored_name": stored_name,
+        "owner_uid": "admin-uid",
+    })
+
+    headers = {"Authorization": "Bearer second-user-token"}
+    paths = [
+        ("GET", "/api/results/admin-analysis"),
+        ("GET", "/api/results/admin-analysis/annotated"),
+        ("GET", "/api/results/admin-analysis/report.pdf"),
+        ("GET", "/api/documents/admin-document.txt/text"),
+        ("GET", "/api/documents/admin-document.txt/chunks"),
+        ("POST", "/api/documents/admin-document.txt/index"),
+    ]
+    for method, path in paths:
+        response = client.request(method, path, headers=headers)
+        assert response.status_code == 403, (path, response.text)

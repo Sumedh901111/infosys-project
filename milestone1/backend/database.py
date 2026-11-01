@@ -8,6 +8,8 @@ from typing import Iterator
 BASE_DIR = Path(__file__).resolve().parent.parent
 RESULTS_DIR = BASE_DIR / "results"
 DATABASE_PATH = RESULTS_DIR / "vigilantai.sqlite3"
+MEDIA_UPLOAD_DIR = BASE_DIR / "uploads"
+DOCUMENT_UPLOAD_DIR = BASE_DIR / "uploads" / "documents"
 
 
 @contextmanager
@@ -42,7 +44,8 @@ def initialize_database() -> None:
                 error TEXT,
                 detections_json TEXT,
                 annotated_filename TEXT,
-                safety_assessment_json TEXT
+                safety_assessment_json TEXT,
+                owner_uid TEXT
             )
             """
         )
@@ -52,12 +55,135 @@ def initialize_database() -> None:
         }
         if "safety_assessment_json" not in columns:
             connection.execute("ALTER TABLE analyses ADD COLUMN safety_assessment_json TEXT")
+        if "owner_uid" not in columns:
+            connection.execute("ALTER TABLE analyses ADD COLUMN owner_uid TEXT")
         connection.execute(
             "CREATE INDEX IF NOT EXISTS analyses_created_at_idx "
             "ON analyses(created_at DESC)"
         )
         connection.execute(
             "CREATE INDEX IF NOT EXISTS analyses_status_idx ON analyses(status)"
+        )
+        connection.execute(
+            """
+            CREATE TABLE IF NOT EXISTS documents (
+                stored_name TEXT PRIMARY KEY,
+                original_filename TEXT NOT NULL,
+                file_type TEXT NOT NULL,
+                size_bytes INTEGER NOT NULL,
+                created_at TEXT NOT NULL,
+                indexed INTEGER DEFAULT 0,
+                owner_uid TEXT
+            )
+            """
+        )
+        document_columns = {
+            row["name"]
+            for row in connection.execute("PRAGMA table_info(documents)").fetchall()
+        }
+        if "owner_uid" not in document_columns:
+            connection.execute("ALTER TABLE documents ADD COLUMN owner_uid TEXT")
+        connection.execute(
+            """
+            CREATE TABLE IF NOT EXISTS media_uploads (
+                stored_filename TEXT PRIMARY KEY,
+                owner_uid TEXT,
+                created_at TEXT NOT NULL
+            )
+            """
+        )
+        connection.execute("CREATE INDEX IF NOT EXISTS analyses_owner_idx ON analyses(owner_uid)")
+        connection.execute("CREATE INDEX IF NOT EXISTS documents_owner_idx ON documents(owner_uid)")
+        connection.execute("CREATE INDEX IF NOT EXISTS media_uploads_owner_idx ON media_uploads(owner_uid)")
+
+
+def ownership_schema_ready() -> bool:
+    """Check ownership schema without writing to the project database."""
+    if not DATABASE_PATH.is_file():
+        return False
+    try:
+        connection = sqlite3.connect(f"{DATABASE_PATH.as_uri()}?mode=ro", uri=True)
+        try:
+            tables = {
+                row[0]
+                for row in connection.execute(
+                    "SELECT name FROM sqlite_master WHERE type = 'table'"
+                ).fetchall()
+            }
+            if not {"analyses", "documents", "media_uploads"}.issubset(tables):
+                return False
+            for table in ("analyses", "documents", "media_uploads"):
+                columns = {
+                    row[1]
+                    for row in connection.execute(f"PRAGMA table_info({table})").fetchall()
+                }
+                if "owner_uid" not in columns:
+                    return False
+            return True
+        finally:
+            connection.close()
+    except sqlite3.Error:
+        return False
+
+
+def migrate_legacy_ownership(admin_uid: str) -> None:
+    """Assign unowned database rows and existing local files to the Admin."""
+    if not admin_uid:
+        raise ValueError("An Admin UID is required for ownership migration.")
+
+    initialize_database()
+    with database_connection() as connection:
+        connection.execute("UPDATE analyses SET owner_uid = ? WHERE owner_uid IS NULL", (admin_uid,))
+        connection.execute("UPDATE documents SET owner_uid = ? WHERE owner_uid IS NULL", (admin_uid,))
+        connection.execute("UPDATE media_uploads SET owner_uid = ? WHERE owner_uid IS NULL", (admin_uid,))
+
+        if DOCUMENT_UPLOAD_DIR.is_dir():
+            for path in DOCUMENT_UPLOAD_DIR.iterdir():
+                if not path.is_file() or path.name.startswith("."):
+                    continue
+                connection.execute(
+                    """
+                    INSERT OR IGNORE INTO documents (
+                        stored_name, original_filename, file_type, size_bytes,
+                        created_at, indexed, owner_uid
+                    ) VALUES (?, ?, ?, ?, ?, 0, ?)
+                    """,
+                    (
+                        path.name,
+                        path.name,
+                        path.suffix.lstrip(".").upper() or "DOC",
+                        path.stat().st_size,
+                        datetime.fromtimestamp(path.stat().st_mtime, timezone.utc).isoformat(),
+                        admin_uid,
+                    ),
+                )
+                connection.execute(
+                    "UPDATE documents SET owner_uid = ? WHERE stored_name = ? AND owner_uid IS NULL",
+                    (admin_uid, path.name),
+                )
+
+        if MEDIA_UPLOAD_DIR.is_dir():
+            for path in MEDIA_UPLOAD_DIR.iterdir():
+                if not path.is_file() or path.name.startswith("."):
+                    continue
+                connection.execute(
+                    """
+                    INSERT OR IGNORE INTO media_uploads (stored_filename, owner_uid, created_at)
+                    VALUES (?, ?, ?)
+                    """,
+                    (
+                        path.name,
+                        admin_uid,
+                        datetime.fromtimestamp(path.stat().st_mtime, timezone.utc).isoformat(),
+                    ),
+                )
+
+
+def register_media_upload(stored_filename: str, owner_uid: str) -> None:
+    with database_connection() as connection:
+        connection.execute(
+            "INSERT OR REPLACE INTO media_uploads (stored_filename, owner_uid, created_at) VALUES (?, ?, ?)",
+            (stored_filename, owner_uid, datetime.now(timezone.utc).isoformat()),
         )
 
 
@@ -68,8 +194,8 @@ def create_analysis(record: dict) -> dict:
             INSERT INTO analyses (
                 analysis_id, original_filename, stored_filename, media_type,
                 size_bytes, status, created_at, error, detections_json,
-                annotated_filename, safety_assessment_json
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                annotated_filename, safety_assessment_json, owner_uid
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """,
             (
                 record["analysis_id"],
@@ -83,6 +209,7 @@ def create_analysis(record: dict) -> dict:
                 json.dumps(record["detections"]) if record.get("detections") is not None else None,
                 record.get("annotated_filename"),
                 json.dumps(record["safety_assessment"]) if record.get("safety_assessment") is not None else None,
+                record.get("owner_uid"),
             ),
         )
 
@@ -97,10 +224,12 @@ def _serialize_record(row: sqlite3.Row) -> dict:
     return record
 
 
-def get_analysis(analysis_id: str) -> dict | None:
+def get_analysis(analysis_id: str, owner_uid: str | None = None) -> dict | None:
+    owner_clause = " AND owner_uid = ?" if owner_uid is not None else ""
+    parameters = (analysis_id, owner_uid) if owner_uid is not None else (analysis_id,)
     with database_connection() as connection:
         row = connection.execute(
-            "SELECT * FROM analyses WHERE analysis_id = ?", (analysis_id,)
+            f"SELECT * FROM analyses WHERE analysis_id = ?{owner_clause}", parameters
         ).fetchone()
 
     return _serialize_record(row) if row else None
@@ -113,9 +242,14 @@ def list_analyses(
     violation: bool | None = None,
     date_from: str | None = None,
     date_to: str | None = None,
+    owner_uid: str | None = None,
 ) -> list[dict]:
     conditions = []
     parameters = []
+
+    if owner_uid is not None:
+        conditions.append("owner_uid = ?")
+        parameters.append(owner_uid)
 
     if status:
         conditions.append("status = ?")
@@ -158,9 +292,14 @@ def analytics_summary(
     detection_class: str | None = None,
     safety_rules_configured: bool = False,
     safety_rule_config: dict | None = None,
+    owner_uid: str | None = None,
 ) -> dict:
     conditions = []
     parameters = []
+
+    if owner_uid is not None:
+        conditions.append("owner_uid = ?")
+        parameters.append(owner_uid)
 
     if start_date:
         conditions.append("substr(created_at, 1, 10) >= ?")
@@ -392,3 +531,78 @@ def analytics_summary(
             for date, count in sorted(activity_counts.items())
         ],
     }
+
+
+def save_document_record(record: dict) -> dict:
+    with database_connection() as connection:
+        connection.execute(
+            """
+            INSERT INTO documents (
+                stored_name, original_filename, file_type, size_bytes, created_at, indexed, owner_uid
+            ) VALUES (?, ?, ?, ?, ?, ?, ?)
+            ON CONFLICT(stored_name) DO UPDATE SET
+                original_filename = excluded.original_filename,
+                file_type = excluded.file_type,
+                size_bytes = excluded.size_bytes,
+                indexed = excluded.indexed
+                , owner_uid = COALESCE(documents.owner_uid, excluded.owner_uid)
+            """,
+            (
+                record["stored_name"],
+                record["original_filename"],
+                record["file_type"],
+                record["size_bytes"],
+                record.get("created_at") or datetime.now(timezone.utc).isoformat(),
+                1 if record.get("indexed") else 0,
+                record.get("owner_uid"),
+            ),
+        )
+    return get_document_record(record["stored_name"]) or {}
+
+
+def get_document_record(stored_name: str, owner_uid: str | None = None) -> dict | None:
+    owner_clause = " AND owner_uid = ?" if owner_uid is not None else ""
+    parameters = (stored_name, owner_uid) if owner_uid is not None else (stored_name,)
+    with database_connection() as connection:
+        row = connection.execute(
+            f"SELECT * FROM documents WHERE stored_name = ?{owner_clause}", parameters
+        ).fetchone()
+    if not row:
+        return None
+    data = dict(row)
+    data["indexed"] = bool(data["indexed"])
+    return data
+
+
+def update_document_indexed(stored_name: str, indexed: bool, owner_uid: str | None = None) -> None:
+    owner_clause = " AND owner_uid = ?" if owner_uid is not None else ""
+    parameters = (1 if indexed else 0, stored_name, owner_uid) if owner_uid is not None else (1 if indexed else 0, stored_name)
+    with database_connection() as connection:
+        connection.execute(
+            f"UPDATE documents SET indexed = ? WHERE stored_name = ?{owner_clause}",
+            parameters,
+        )
+
+
+def list_document_records(owner_uid: str | None = None) -> list[dict]:
+    where_clause = " WHERE owner_uid = ?" if owner_uid is not None else ""
+    with database_connection() as connection:
+        rows = connection.execute(
+            f"SELECT * FROM documents{where_clause} ORDER BY created_at DESC",
+            (owner_uid,) if owner_uid is not None else (),
+        ).fetchall()
+    results = []
+    for row in rows:
+        item = dict(row)
+        item["indexed"] = bool(item["indexed"])
+        results.append(item)
+    return results
+
+
+def delete_document_record(stored_name: str, owner_uid: str | None = None) -> None:
+    owner_clause = " AND owner_uid = ?" if owner_uid is not None else ""
+    parameters = (stored_name, owner_uid) if owner_uid is not None else (stored_name,)
+    with database_connection() as connection:
+        connection.execute(
+            f"DELETE FROM documents WHERE stored_name = ?{owner_clause}", parameters
+        )

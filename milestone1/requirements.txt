@@ -1,0 +1,15 @@
+firebase-admin
+fastapi
+uvicorn[standard]
+python-multipart
+ultralytics
+opencv-python
+pillow
+numpy
+matplotlib
+reportlab
+pymupdf
+python-docx
+sentence-transformers
+chromadb
+pytest

@@ -1,0 +1,813 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>VigilantAI | Document Intelligence</title>
+    <link rel="stylesheet" href="/style.css?v=20261018-2">
+    <script src="/auth.js?v=20261102-1" defer></script>
+    <script src="/app.js?v=20261102-1" defer></script>
+    <style>
+        .document-layout {
+            display: grid;
+            gap: 1.5rem;
+        }
+        .document-panel {
+            background: var(--panel);
+            border: 1px solid var(--border);
+            border-radius: 6px;
+            padding: 1.25rem;
+            box-shadow: 0 12px 30px rgba(0, 0, 0, 0.16);
+        }
+        .doc-upload-row {
+            display: flex;
+            flex-wrap: wrap;
+            gap: 0.75rem;
+            align-items: center;
+        }
+        .doc-upload-row input[type="file"] {
+            flex: 1 1 260px;
+            min-width: 0;
+            color: #dfe7f1;
+        }
+        .doc-grid {
+            display: grid;
+            grid-template-columns: 1.5fr 1fr;
+            gap: 1rem;
+        }
+        .doc-table {
+            width: 100%;
+            border-collapse: collapse;
+        }
+        .doc-table th,
+        .doc-table td {
+            padding: 0.85rem 0.75rem;
+            text-align: left;
+            border-bottom: 1px solid var(--border);
+            vertical-align: top;
+        }
+        .doc-actions {
+            display: flex;
+            flex-wrap: wrap;
+            gap: 0.5rem;
+        }
+        .doc-actions button,
+        .doc-search-row button {
+            min-height: 34px;
+            border: 1px solid var(--cyan);
+            border-radius: 4px;
+            padding: 0.45rem 0.7rem;
+            background: var(--cyan);
+            color: #071512;
+            font-size: 11px;
+            font-weight: 750;
+            cursor: pointer;
+            transition: background 150ms ease, border-color 150ms ease, transform 150ms ease;
+        }
+        .doc-actions button:hover:not(:disabled),
+        .doc-search-row button:hover:not(:disabled) {
+            background: #8cebd8;
+            border-color: #8cebd8;
+            transform: translateY(-1px);
+        }
+        .doc-actions button:focus-visible,
+        .doc-search-row button:focus-visible,
+        .document-details-dialog button:focus-visible {
+            outline: 3px solid rgba(75, 216, 186, 0.3);
+            outline-offset: 2px;
+        }
+        .doc-actions button:disabled,
+        .doc-search-row button:disabled {
+            cursor: not-allowed;
+            opacity: 0.48;
+        }
+        .doc-actions button.secondary,
+        .doc-search-row button.secondary {
+            border-color: #45565b;
+            background: #17242a;
+            color: var(--text);
+        }
+        .doc-actions button.secondary:hover:not(:disabled),
+        .doc-search-row button.secondary:hover:not(:disabled) {
+            border-color: #6e8588;
+            background: #1c2a30;
+        }
+        .doc-search-row {
+            display: flex;
+            gap: 0.75rem;
+            align-items: center;
+            flex-wrap: wrap;
+        }
+        .doc-search-row input {
+            flex: 1 1 220px;
+            min-width: 0;
+            padding: 0.75rem 1rem;
+            border-radius: 4px;
+            border: 1px solid #31464a;
+            background: #0d151a;
+            color: var(--text);
+        }
+        .doc-search-row input:focus-visible {
+            border-color: var(--cyan);
+            outline: 3px solid rgba(75, 216, 186, 0.3);
+            outline-offset: 2px;
+        }
+        .doc-result-list {
+            list-style: none;
+            margin: 0;
+            padding: 0;
+            display: grid;
+            gap: 0.75rem;
+        }
+        .doc-result-list li {
+            background: #0d151a;
+            border: 1px solid var(--border);
+            border-radius: 4px;
+            padding: 0.85rem 0.95rem;
+        }
+        .doc-result-list small {
+            color: var(--muted);
+        }
+        .document-details-dialog {
+            width: min(900px, calc(100vw - 28px));
+            max-width: 900px;
+            max-height: min(86vh, 900px);
+            padding: 0;
+            overflow: hidden;
+            border: 1px solid var(--border);
+            border-radius: 7px;
+            background: var(--panel);
+            color: var(--text);
+            box-shadow: 0 24px 70px rgba(0, 0, 0, 0.5);
+        }
+        .document-details-dialog::backdrop {
+            background: rgba(3, 8, 10, 0.76);
+            backdrop-filter: blur(3px);
+        }
+        .document-details-header {
+            display: flex;
+            align-items: flex-start;
+            justify-content: space-between;
+            gap: 16px;
+            padding: 20px 22px 16px;
+            border-bottom: 1px solid var(--border);
+        }
+        .document-details-header h2 {
+            margin-top: 5px;
+            font-size: 19px;
+            font-weight: 650;
+            overflow-wrap: anywhere;
+        }
+        .document-details-header p {
+            margin-top: 5px;
+            color: var(--muted);
+            font-size: 11px;
+            overflow-wrap: anywhere;
+        }
+        .document-details-close {
+            flex: 0 0 auto;
+            min-height: 34px;
+            padding: 0 11px;
+            border: 1px solid #45565b;
+            border-radius: 4px;
+            background: #17242a;
+            color: var(--text);
+            cursor: pointer;
+        }
+        .document-details-body {
+            max-height: calc(min(86vh, 900px) - 90px);
+            overflow: auto;
+            padding: 18px 22px 22px;
+        }
+        .document-detail-meta {
+            display: grid;
+            grid-template-columns: repeat(2, minmax(0, 1fr));
+            gap: 8px;
+            margin-bottom: 16px;
+        }
+        .document-detail-meta > div {
+            min-width: 0;
+            padding: 10px 11px;
+            border: 1px solid var(--border);
+            border-radius: 4px;
+            background: #0d151a;
+        }
+        .document-detail-meta span,
+        .document-detail-meta strong {
+            display: block;
+            overflow-wrap: anywhere;
+        }
+        .document-detail-meta span {
+            color: var(--muted);
+            font-size: 10px;
+        }
+        .document-detail-meta strong {
+            margin-top: 4px;
+            color: var(--text);
+            font-size: 12px;
+            font-weight: 650;
+        }
+        .document-page-list {
+            display: grid;
+            gap: 10px;
+        }
+        .document-page {
+            min-width: 0;
+            border: 1px solid var(--border);
+            border-radius: 4px;
+            background: #0d151a;
+        }
+        .document-page h3 {
+            padding: 9px 11px;
+            border-bottom: 1px solid var(--border);
+            color: var(--cyan);
+            font-size: 11px;
+            font-weight: 750;
+        }
+        .document-page pre {
+            max-height: 52vh;
+            overflow: auto;
+            padding: 12px;
+            color: #d7e1de;
+            font: 12px/1.65 "Avenir Next", Avenir, "Segoe UI", sans-serif;
+            white-space: pre-wrap;
+            overflow-wrap: anywhere;
+        }
+        .document-details-actions {
+            display: flex;
+            justify-content: flex-end;
+            gap: 8px;
+            margin-bottom: 12px;
+        }
+        .document-details-actions button {
+            min-height: 34px;
+            padding: 0 11px;
+            border: 1px solid var(--cyan);
+            border-radius: 4px;
+            background: var(--cyan);
+            color: #071512;
+            font-size: 11px;
+            font-weight: 750;
+            cursor: pointer;
+        }
+        .document-details-empty {
+            padding: 24px 14px;
+            border: 1px dashed #45565b;
+            border-radius: 4px;
+            color: var(--muted);
+            font-size: 12px;
+            line-height: 1.6;
+            text-align: center;
+        }
+        .document-chunk + .document-chunk {
+            margin-top: 10px;
+        }
+        @media (max-width: 600px) {
+            .document-panel { padding: 15px; }
+            .document-details-header { padding: 16px; }
+            .document-details-body { padding: 14px 16px 18px; }
+            .document-detail-meta { grid-template-columns: 1fr; }
+            .document-details-dialog { max-height: 90vh; }
+            .document-details-body { max-height: calc(90vh - 82px); }
+        }
+        @media (max-width: 980px) {
+            .doc-grid {
+                grid-template-columns: 1fr;
+            }
+        }
+    </style>
+</head>
+<body data-page="documents">
+    <div class="app-shell">
+        <aside class="side-rail">
+            <a class="brand" href="/" aria-label="VigilantAI overview">
+                <span class="brand-mark">V</span>
+                <span class="brand-copy"><strong>VigilantAI</strong><small>WORKPLACE SAFETY</small></span>
+            </a>
+            <nav class="primary-nav" aria-label="Main navigation">
+                <a href="/" data-route="home"><span>Overview</span></a>
+                <a href="/upload" data-route="upload"><span>Upload media</span></a>
+                <a href="/documents" data-route="documents"><span>Document intelligence</span></a>
+                <a href="/workflow" data-route="workflow"><span>Safety workflow</span></a>
+                <a href="/results" data-route="results"><span>Results</span></a>
+                <a href="/analytics" data-route="analytics"><span>Analytics</span></a>
+            </nav>
+            <div class="rail-footer"><span class="status-dot"></span><span id="railStatus">Checking system</span></div>
+        </aside>
+        <main class="page-main">
+            <header class="page-head home-head">
+                <div>
+                    <p class="kicker">WORKSPACE / DOCUMENTS</p>
+                    <h1>Document intelligence workflow</h1>
+                    <p class="page-summary">Upload policy documents, extract the text, create searchable chunks, and run semantic retrieval against the stored knowledge base.</p>
+                </div>
+                <div class="system-pill" id="systemStatus" data-state="checking">Checking model status</div>
+            </header>
+
+            <section class="document-layout">
+                <div class="document-panel">
+                    <div class="section-heading">
+                        <div>
+                            <p class="kicker">UPLOAD</p>
+                            <h2>Document intake</h2>
+                        </div>
+                    </div>
+                    <form id="documentUploadForm">
+                        <div class="doc-upload-row">
+                            <input id="documentFileInput" type="file" accept=".pdf,.docx,.txt" required>
+                            <button type="submit">Upload document</button>
+                        </div>
+                    </form>
+                    <p id="documentUploadStatus" class="status-note" hidden></p>
+                </div>
+
+                <div class="doc-grid">
+                    <div class="document-panel">
+                        <div class="section-heading">
+                            <div>
+                                <p class="kicker">LIBRARY</p>
+                                <h2>Uploaded documents</h2>
+                            </div>
+                        </div>
+                        <div id="documentsTableWrap">
+                            <table class="doc-table">
+                                <thead>
+                                    <tr>
+                                        <th>Document</th>
+                                        <th>Indexed</th>
+                                        <th>Actions</th>
+                                    </tr>
+                                </thead>
+                                <tbody id="documentsTableBody"></tbody>
+                            </table>
+                        </div>
+                    </div>
+
+                    <div class="document-panel">
+                        <div class="section-heading">
+                            <div>
+                                <p class="kicker">SEARCH</p>
+                                <h2>Semantic retrieval</h2>
+                            </div>
+                        </div>
+                        <form id="documentSearchForm">
+                            <div class="doc-search-row">
+                                <input id="documentSearchInput" type="text" placeholder="Search PPE policy content..." required>
+                                <button type="submit">Search</button>
+                            </div>
+                        </form>
+                        <ul id="documentSearchResults" class="doc-result-list"></ul>
+                    </div>
+                </div>
+            </section>
+        </main>
+    </div>
+
+    <dialog id="documentDetailsDialog" class="document-details-dialog" aria-labelledby="documentDetailsTitle">
+        <div class="document-details-header">
+            <div>
+                <p class="kicker">DOCUMENT INTELLIGENCE</p>
+                <h2 id="documentDetailsTitle">Document details</h2>
+                <p id="documentDetailsFilename"></p>
+            </div>
+            <button type="button" class="document-details-close" id="closeDocumentDetails">Close</button>
+        </div>
+        <div class="document-details-body" id="documentDetailsBody" aria-live="polite"></div>
+    </dialog>
+
+    <script>
+        const documentDetailsDialog = document.getElementById("documentDetailsDialog");
+        const documentDetailsTitle = document.getElementById("documentDetailsTitle");
+        const documentDetailsFilename = document.getElementById("documentDetailsFilename");
+        const documentDetailsBody = document.getElementById("documentDetailsBody");
+
+        document.getElementById("closeDocumentDetails").addEventListener("click", () => {
+            documentDetailsDialog.close();
+        });
+
+        function beginDocumentDetails(doc, title) {
+            documentDetailsTitle.textContent = title;
+            documentDetailsFilename.textContent = doc.original_filename || doc.filename || "Document";
+            const loading = document.createElement("p");
+            loading.className = "document-details-empty";
+            loading.textContent = "Loading document details...";
+            documentDetailsBody.replaceChildren(loading);
+            if (!documentDetailsDialog.open) documentDetailsDialog.showModal();
+        }
+
+        function makeDocumentMeta(entries) {
+            const grid = document.createElement("div");
+            grid.className = "document-detail-meta";
+            entries.forEach(([label, value]) => {
+                const item = document.createElement("div");
+                const name = document.createElement("span");
+                const content = document.createElement("strong");
+                name.textContent = label;
+                content.textContent = value === null || value === undefined || value === ""
+                    ? "Not available"
+                    : String(value);
+                item.append(name, content);
+                grid.append(item);
+            });
+            return grid;
+        }
+
+        function makeDocumentEmptyState(text) {
+            const empty = document.createElement("p");
+            empty.className = "document-details-empty";
+            empty.textContent = text;
+            return empty;
+        }
+
+        async function showExtractedText(doc) {
+            beginDocumentDetails(doc, "Extracted text");
+            try {
+                const storedName = encodeURIComponent(doc.stored_name);
+                const extracted = await requestJson(`/api/documents/${storedName}/text`);
+                const text = extracted.text || "";
+                const status = extracted.status || (text ? "completed" : "no_text_found");
+                const meta = makeDocumentMeta([
+                    ["Extraction status", status],
+                    ["Pages", extracted.page_count],
+                    ["Extracted characters", extracted.character_count ?? text.length],
+                ]);
+                const content = [];
+                if (text) {
+                    const actions = document.createElement("div");
+                    actions.className = "document-details-actions";
+                    const copyButton = document.createElement("button");
+                    copyButton.type = "button";
+                    copyButton.textContent = "Copy text";
+                    copyButton.addEventListener("click", async () => {
+                        try {
+                            await navigator.clipboard.writeText(text);
+                            copyButton.textContent = "Copied";
+                        } catch {
+                            copyButton.textContent = "Copy unavailable";
+                        }
+                    });
+                    actions.append(copyButton);
+                    content.push(actions);
+                }
+
+                const pages = Array.isArray(extracted.pages) ? extracted.pages : [];
+                if (text && pages.length) {
+                    const pageList = document.createElement("div");
+                    pageList.className = "document-page-list";
+                    pages.forEach((page, index) => {
+                        const section = document.createElement("section");
+                        section.className = "document-page";
+                        const heading = document.createElement("h3");
+                        const pageNumber = page.page === null || page.page === undefined
+                            ? `Text section ${index + 1}`
+                            : `Page ${page.page}`;
+                        heading.textContent = pageNumber;
+                        const pageText = document.createElement("pre");
+                        pageText.textContent = page.text || "";
+                        section.append(heading, pageText);
+                        pageList.append(section);
+                    });
+                    content.push(pageList);
+                } else if (text) {
+                    const section = document.createElement("section");
+                    section.className = "document-page";
+                    const pageText = document.createElement("pre");
+                    pageText.textContent = text;
+                    section.append(pageText);
+                    content.push(section);
+                } else {
+                    content.push(makeDocumentEmptyState(
+                        status === "no_text_found"
+                            ? "Extraction finished, but no readable text was found."
+                            : "No extracted text is available for this document."
+                    ));
+                }
+                documentDetailsBody.replaceChildren(meta, ...content);
+            } catch (error) {
+                if (error.status === 404) {
+                    documentDetailsBody.replaceChildren(
+                        makeDocumentMeta([
+                            ["Extraction status", "Not extracted"],
+                            ["Pages", "Not available"],
+                            ["Extracted characters", "Not available"],
+                        ]),
+                        makeDocumentEmptyState("Text extraction has not been performed for this document.")
+                    );
+                    return;
+                }
+                documentDetailsBody.replaceChildren(makeDocumentEmptyState(error.message));
+            }
+        }
+
+        async function showIndexingDetails(doc) {
+            beginDocumentDetails(doc, "Indexing details");
+            try {
+                const statsRequest = requestJson("/api/knowledge/stats");
+                const chunksRequest = doc.indexed
+                    ? requestJson(`/api/documents/${encodeURIComponent(doc.stored_name)}/chunks`)
+                    : Promise.resolve({ total_chunks: 0, chunks: [] });
+                const [stats, chunkData] = await Promise.all([statsRequest, chunksRequest]);
+                const chunks = Array.isArray(chunkData.chunks) ? chunkData.chunks : [];
+                const meta = makeDocumentMeta([
+                    ["Index status", doc.indexed ? "Indexed" : "Not indexed"],
+                    ["Chunks generated", chunkData.total_chunks ?? chunks.length],
+                    ["Embedding model", stats.embedding_model || "Not available"],
+                    ["Indexing timestamp", "Not recorded"],
+                ]);
+                if (!doc.indexed) {
+                    documentDetailsBody.replaceChildren(
+                        meta,
+                        makeDocumentEmptyState("This document has not been indexed yet.")
+                    );
+                    return;
+                }
+                if (!chunks.length) {
+                    documentDetailsBody.replaceChildren(
+                        meta,
+                        makeDocumentEmptyState("No chunk details were returned for this indexed document.")
+                    );
+                    return;
+                }
+                const chunkList = document.createElement("div");
+                chunkList.className = "document-page-list";
+                chunks.forEach((chunk) => {
+                    const section = document.createElement("section");
+                    section.className = "document-page document-chunk";
+                    const heading = document.createElement("h3");
+                    const pageInfo = chunk.page === null || chunk.page === undefined
+                        ? "Page not specified"
+                        : `Page ${chunk.page}`;
+                    heading.textContent = `Chunk ${(Number(chunk.chunk_index) || 0) + 1} · ${pageInfo}`;
+                    const preview = document.createElement("pre");
+                    preview.textContent = chunk.preview || "No preview available.";
+                    section.append(heading, preview);
+                    chunkList.append(section);
+                });
+                documentDetailsBody.replaceChildren(meta, chunkList);
+            } catch (error) {
+                documentDetailsBody.replaceChildren(makeDocumentEmptyState(error.message));
+            }
+        }
+
+        async function renderDocumentList() {
+            const tableBody = document.getElementById("documentsTableBody");
+            const status = document.getElementById("documentUploadStatus");
+            if (!tableBody) return;
+
+            try {
+                const payload = await requestJson("/api/documents");
+                const documents = payload.documents || [];
+
+                if (!documents.length) {
+                    const row = document.createElement("tr");
+                    const cell = document.createElement("td");
+                    cell.colSpan = 3;
+                    cell.textContent = "No documents uploaded yet.";
+                    row.append(cell);
+                    tableBody.replaceChildren(row);
+                    return;
+                }
+
+                const rows = documents.map((doc) => {
+                    const row = document.createElement("tr");
+                    const nameCell = document.createElement("td");
+                    const docName = doc.original_filename || doc.filename || doc.stored_name;
+                    nameCell.textContent = docName;
+                    if (doc.original_filename && doc.stored_name && doc.original_filename !== doc.stored_name) {
+                        nameCell.title = `Stored as ${doc.stored_name}`;
+                    }
+
+                    const indexedCell = document.createElement("td");
+                    indexedCell.textContent = doc.indexed ? "Yes" : "No";
+
+                    const actionsCell = document.createElement("td");
+                    const actions = document.createElement("div");
+                    actions.className = "doc-actions";
+
+                    const extractBtn = document.createElement("button");
+                    extractBtn.type = "button";
+                    extractBtn.dataset.action = "extract";
+                    extractBtn.dataset.name = doc.stored_name;
+                    extractBtn.textContent = "Extract";
+                    actions.append(extractBtn);
+
+                    const viewTextBtn = document.createElement("button");
+                    viewTextBtn.type = "button";
+                    viewTextBtn.dataset.action = "view-text";
+                    viewTextBtn.dataset.name = doc.stored_name;
+                    viewTextBtn.textContent = "View Extracted Text";
+                    viewTextBtn.className = "secondary";
+                    actions.append(viewTextBtn);
+
+                    const indexBtn = document.createElement("button");
+                    indexBtn.type = "button";
+                    indexBtn.dataset.action = doc.indexed ? "reindex" : "index";
+                    indexBtn.dataset.name = doc.stored_name;
+                    indexBtn.textContent = doc.indexed ? "Re-index" : "Index";
+                    indexBtn.className = "secondary";
+                    actions.append(indexBtn);
+
+                    const viewIndexBtn = document.createElement("button");
+                    viewIndexBtn.type = "button";
+                    viewIndexBtn.dataset.action = "view-indexing";
+                    viewIndexBtn.dataset.name = doc.stored_name;
+                    viewIndexBtn.textContent = "View Indexing Details";
+                    viewIndexBtn.className = "secondary";
+                    actions.append(viewIndexBtn);
+
+                    actionsCell.append(actions);
+                    row.append(nameCell, indexedCell, actionsCell);
+                    return row;
+                });
+                tableBody.replaceChildren(...rows);
+
+                tableBody.querySelectorAll("button[data-action]").forEach((button) => {
+                    button.addEventListener("click", async () => {
+                        const storedName = button.dataset.name;
+                        const action = button.dataset.action;
+                        const row = button.closest("tr");
+                        const allButtons = row ? row.querySelectorAll("button") : [button];
+                        const prevText = button.textContent;
+
+                        if (action === "view-text" || action === "view-indexing") {
+                            allButtons.forEach((b) => { b.disabled = true; });
+                            try {
+                                const documentRecord = documents.find((item) => item.stored_name === storedName);
+                                if (action === "view-text") await showExtractedText(documentRecord);
+                                else await showIndexingDetails(documentRecord);
+                            } finally {
+                                allButtons.forEach((b) => { b.disabled = false; });
+                            }
+                            return;
+                        }
+
+                        allButtons.forEach((b) => { b.disabled = true; });
+                        button.textContent = action === "extract" ? "Extracting..." : "Indexing...";
+
+                        try {
+                            if (status) {
+                                status.hidden = false;
+                                status.textContent = `${action === "extract" ? "Extracting" : "Indexing"} ${storedName}... Please wait.`;
+                                status.classList.remove("error");
+                            }
+
+                            let endpoint = `/api/documents/${encodeURIComponent(storedName)}/index`;
+                            if (action === "extract") {
+                                endpoint = `/api/documents/${encodeURIComponent(storedName)}/extract`;
+                            } else if (action === "reindex") {
+                                endpoint = `/api/documents/${encodeURIComponent(storedName)}/index?reindex=true`;
+                            }
+
+                            const result = await requestJson(endpoint, { method: "POST" });
+                            if (status) {
+                                status.hidden = false;
+                                status.textContent = `${action === "extract" ? "Extraction" : "Indexing"} complete: ${result.message || "Success"}`;
+                                status.classList.remove("error");
+                            }
+                            await renderDocumentList();
+                        } catch (error) {
+                            if (status) {
+                                status.hidden = false;
+                                status.textContent = error.message;
+                                status.classList.add("error");
+                            }
+                        } finally {
+                            allButtons.forEach((b) => { b.disabled = false; });
+                            button.textContent = prevText;
+                        }
+                    });
+                });
+            } catch (error) {
+                const row = document.createElement("tr");
+                const cell = document.createElement("td");
+                cell.colSpan = 3;
+                cell.textContent = "Unable to load documents.";
+                row.append(cell);
+                tableBody.replaceChildren(row);
+                if (status) {
+                    status.hidden = false;
+                    status.textContent = error.message;
+                    status.classList.add("error");
+                }
+            }
+        }
+
+        async function handleUpload(event) {
+            event.preventDefault();
+            const form = event.currentTarget;
+            const input = document.getElementById("documentFileInput");
+            const status = document.getElementById("documentUploadStatus");
+            const submitBtn = form.querySelector("button[type='submit']");
+            if (!input.files || !input.files[0]) {
+                if (status) {
+                    status.hidden = false;
+                    status.textContent = "Choose a PDF, DOCX, or TXT file to upload.";
+                    status.classList.add("error");
+                }
+                return;
+            }
+
+            const file = input.files[0];
+            const formData = new FormData();
+            formData.append("file", file);
+
+            if (submitBtn) submitBtn.disabled = true;
+            try {
+                if (status) {
+                    status.hidden = false;
+                    status.textContent = `Uploading ${file.name}...`;
+                    status.classList.remove("error");
+                }
+                const response = await requestJson("/api/documents/upload", {
+                    method: "POST",
+                    body: formData,
+                });
+                const storedName = response.stored_name;
+                const displayName = response.filename || file.name;
+                if (status) {
+                    status.textContent = `Uploaded ${displayName}. Extracting text...`;
+                }
+                await requestJson(`/api/documents/${encodeURIComponent(storedName)}/extract`, { method: "POST" });
+                if (status) {
+                    status.textContent = `Extraction complete: ${displayName} is ready to index.`;
+                }
+                await renderDocumentList();
+                form.reset();
+            } catch (error) {
+                if (status) {
+                    status.hidden = false;
+                    status.textContent = error.message;
+                    status.classList.add("error");
+                }
+            } finally {
+                if (submitBtn) submitBtn.disabled = false;
+            }
+        }
+
+        async function handleSearch(event) {
+            event.preventDefault();
+            const input = document.getElementById("documentSearchInput");
+            const resultsEl = document.getElementById("documentSearchResults");
+            const searchBtn = event.currentTarget.querySelector("button[type='submit']");
+            if (!input || !resultsEl) return;
+
+            const query = input.value.trim();
+            if (!query) {
+                const item = document.createElement("li");
+                item.textContent = "Enter a search phrase to retrieve document snippets.";
+                resultsEl.replaceChildren(item);
+                return;
+            }
+
+            if (searchBtn) searchBtn.disabled = true;
+            try {
+                const payload = await requestJson("/api/knowledge/search", {
+                    method: "POST",
+                    headers: { "Content-Type": "application/json" },
+                    body: JSON.stringify({ query, top_k: 5 })
+                });
+
+                const results = payload.results || [];
+                if (!results.length) {
+                    const item = document.createElement("li");
+                    item.textContent = "No matching document chunks were found.";
+                    resultsEl.replaceChildren(item);
+                    return;
+                }
+
+                const items = results.map((result) => {
+                    const item = document.createElement("li");
+                    const filename = document.createElement("strong");
+                    filename.textContent = result.original_filename || result.filename || result.stored_name || "Document";
+                    const metadata = document.createElement("small");
+                    const pageText = result.page !== null && result.page !== undefined ? `Page ${result.page}` : "Page n/a";
+                    metadata.textContent = `${pageText} · similarity ${result.similarity}`;
+                    const excerpt = document.createElement("p");
+                    const text = result.text || "";
+                    excerpt.textContent = `${text.slice(0, 240)}${text.length > 240 ? "…" : ""}`;
+                    item.append(filename, document.createElement("br"), metadata, excerpt);
+                    return item;
+                });
+                resultsEl.replaceChildren(...items);
+            } catch (error) {
+                const item = document.createElement("li");
+                item.textContent = error.message;
+                resultsEl.replaceChildren(item);
+            } finally {
+                if (searchBtn) searchBtn.disabled = false;
+            }
+        }
+
+        document.addEventListener("DOMContentLoaded", async () => {
+            await VigilantAuth.ready();
+            if (!await VigilantAuth.requireAuth()) return;
+            const uploadForm = document.getElementById("documentUploadForm");
+            const searchForm = document.getElementById("documentSearchForm");
+            if (uploadForm) uploadForm.addEventListener("submit", handleUpload);
+            if (searchForm) searchForm.addEventListener("submit", handleSearch);
+            await renderDocumentList();
+            await refreshSystemStatus();
+        });
+    </script>
+</body>
+</html>

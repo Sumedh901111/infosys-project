@@ -8,6 +8,7 @@ const VIDEO_EXTENSIONS = new Set(["mp4", "mov", "avi"]);
 let selectedFile = null;
 let previewUrl = null;
 let uploadInProgress = false;
+const authenticatedMediaUrls = new Map();
 
 function formatSize(bytes) {
     const megabytes = bytes / (1024 * 1024);
@@ -40,33 +41,91 @@ function setActiveNavigation() {
 async function requestJson(url, options = {}) {
     let response;
     try {
-        response = await fetch(url, options);
-    } catch {
+        response = await VigilantAuth.authorizedFetch(url, options);
+    } catch (error) {
+        if (error.name === "AuthenticationError") throw error;
         throw new Error("The API could not be reached. Check that the FastAPI server is running.");
     }
 
+    if (!response.ok) throw await responseError(response);
     const responseText = await response.text();
-    let payload;
     try {
-        payload = JSON.parse(responseText);
+        return JSON.parse(responseText);
     } catch {
         throw new Error("The server returned an invalid response.");
     }
-
-    if (!response.ok) {
-        const detail = payload.detail;
-        const error = new Error(
-            typeof detail === "string"
-                ? detail
-                : detail?.message || payload.message || "The request could not be completed."
-        );
-        error.payload = typeof detail === "object" ? detail : payload;
-        error.status = response.status;
-        throw error;
-    }
-
-    return payload;
 }
+
+async function responseError(response) {
+    let payload = {};
+    try {
+        payload = await response.clone().json();
+    } catch {
+        const text = await response.text().catch(() => "");
+        if (text) payload.detail = text.slice(0, 200);
+    }
+    const detail = payload.detail;
+    const fallback = response.status === 401
+        ? "Your sign-in could not be verified. Sign in again and retry."
+        : response.status === 403
+            ? "You do not have permission to access this resource."
+            : "The request could not be completed.";
+    const message = typeof detail === "string"
+        ? detail
+        : detail?.message || payload.message || fallback;
+    const error = new Error(message);
+    error.payload = typeof detail === "object" ? detail : payload;
+    error.status = response.status;
+    return error;
+}
+
+async function fetchAuthenticatedBlob(url) {
+    const response = await VigilantAuth.authorizedFetch(url);
+    if (!response.ok) throw await responseError(response);
+    return response.blob();
+}
+
+async function loadAuthenticatedMedia(element, url) {
+    const blob = await fetchAuthenticatedBlob(url);
+    const objectUrl = URL.createObjectURL(blob);
+    if (!element.isConnected) {
+        URL.revokeObjectURL(objectUrl);
+        return null;
+    }
+    const previousUrl = authenticatedMediaUrls.get(element);
+    if (previousUrl) URL.revokeObjectURL(previousUrl);
+    authenticatedMediaUrls.set(element, objectUrl);
+    element.src = objectUrl;
+    if (element instanceof HTMLVideoElement) element.load();
+    return objectUrl;
+}
+
+function downloadAuthenticatedMedia(element, filename) {
+    const objectUrl = authenticatedMediaUrls.get(element);
+    if (!objectUrl) return false;
+    const link = document.createElement("a");
+    link.href = objectUrl;
+    link.download = filename || "annotated-media";
+    link.hidden = true;
+    document.body.appendChild(link);
+    link.click();
+    link.remove();
+    return true;
+}
+
+function revokeDetachedMediaUrls() {
+    for (const [element, objectUrl] of authenticatedMediaUrls) {
+        if (!element.isConnected) {
+            URL.revokeObjectURL(objectUrl);
+            authenticatedMediaUrls.delete(element);
+        }
+    }
+}
+
+window.addEventListener("pagehide", () => {
+    for (const objectUrl of authenticatedMediaUrls.values()) URL.revokeObjectURL(objectUrl);
+    authenticatedMediaUrls.clear();
+});
 
 async function refreshSystemStatus() {
     const statusPill = document.getElementById("systemStatus");
@@ -132,7 +191,7 @@ async function downloadPdfReport(analysisId, triggerButton, errorElementId) {
     }
 
     try {
-        const response = await fetch(`/api/analyses/${encodeURIComponent(analysisId)}/report.pdf`);
+        const response = await VigilantAuth.authorizedFetch(`/api/analyses/${encodeURIComponent(analysisId)}/report.pdf`);
         if (!response.ok) {
             let errorDetail = `Failed to generate PDF report (HTTP ${response.status}).`;
             try {
@@ -292,6 +351,8 @@ function initUploadPage() {
         if (!file || uploadInProgress) return;
         setNotice(message, "");
         resultPanel.hidden = true;
+        resultPanel.replaceChildren();
+        revokeDetachedMediaUrls();
         const validation = validateSelection(file);
         if (validation.error) {
             resetSelection();
@@ -375,11 +436,20 @@ function initUploadPage() {
                         `${detection.class_name || "Unlabeled class"} · ${confidenceText}${boxText}`,
                     ));
                 });
-                let annotatedImage = null;
+                let annotatedMedia = null;
+                let downloadAnnotatedButton = null;
                 if (data.annotated_url) {
-                    annotatedImage = makeElement("img", "annotated-result-image");
-                    annotatedImage.src = data.annotated_url;
-                    annotatedImage.alt = "Image annotated with actual PPE model detections";
+                    const isVideo = data.media_type === "video";
+                    annotatedMedia = makeElement(isVideo ? "video" : "img", "annotated-result-image");
+                    if (isVideo) {
+                        annotatedMedia.controls = true;
+                        annotatedMedia.playsInline = true;
+                    } else {
+                        annotatedMedia.alt = "Image annotated with actual PPE model detections";
+                    }
+                    downloadAnnotatedButton = makeElement("button", "button button-muted", "Download annotated media");
+                    downloadAnnotatedButton.type = "button";
+                    downloadAnnotatedButton.disabled = true;
                 }
                 resultPanel.hidden = false;
                 const resultContent = [
@@ -389,8 +459,20 @@ function initUploadPage() {
                     makeElement("p", "", `Analysis ID: ${data.analysis_id}`),
                     workflowLink,
                 ];
-                if (annotatedImage) resultContent.push(annotatedImage);
+                if (annotatedMedia) resultContent.push(annotatedMedia, downloadAnnotatedButton);
                 resultPanel.replaceChildren(...resultContent);
+                revokeDetachedMediaUrls();
+                if (annotatedMedia) {
+                    const extension = data.media_type === "video" ? "mp4" : "jpg";
+                    loadAuthenticatedMedia(annotatedMedia, data.annotated_url)
+                        .then((objectUrl) => {
+                            downloadAnnotatedButton.disabled = !objectUrl;
+                            downloadAnnotatedButton.addEventListener("click", () => {
+                                downloadAuthenticatedMedia(annotatedMedia, `annotated-${data.analysis_id}.${extension}`);
+                            });
+                        })
+                        .catch((error) => setNotice(message, error.message, true));
+                }
                 setNotice(message, data.message || "PPE inference completed successfully.");
                 return;
             }
@@ -508,6 +590,7 @@ async function initResultsPage() {
         if (toFilter.value) query.set("date_to", toFilter.value);
         try {
             const { items } = await requestJson(`/api/results?${query}`);
+            const annotatedMedia = [];
             tableBody.replaceChildren(...items.map((record) => {
                 const row = document.createElement("tr");
                 row.append(
@@ -557,27 +640,32 @@ async function initResultsPage() {
 
                 const annotatedCell = makeElement("td", "annotated-cell");
                 if (record.annotated_filename) {
+                    const mediaUrl = `/api/results/${encodeURIComponent(record.analysis_id)}/annotated`;
+                    const downloadButton = makeElement("button", "button button-muted button-small", "Download");
+                    downloadButton.type = "button";
+                    downloadButton.disabled = true;
                     if (record.media_type === "video") {
                         const videoElm = makeElement("video", "annotated-thumb");
-                        videoElm.src = `/api/results/${encodeURIComponent(record.analysis_id)}/annotated`;
                         videoElm.controls = true;
                         videoElm.preload = "metadata";
                         videoElm.playsInline = true;
                         videoElm.autoplay = false;
                         videoElm.muted = false;
                         videoElm.style.maxWidth = "300px";
-                        annotatedCell.appendChild(videoElm);
+                        annotatedCell.append(videoElm, downloadButton);
+                        annotatedMedia.push({ element: videoElm, url: mediaUrl, downloadButton, filename: record.annotated_filename });
                     } else {
-                        const annotatedLink = makeElement("a", "", "Open annotated media");
-                        annotatedLink.href = `/api/results/${encodeURIComponent(record.analysis_id)}/annotated`;
+                        const annotatedLink = makeElement("a", "text-link", "Open annotated media");
+                        annotatedLink.href = "#";
+                        annotatedLink.setAttribute("aria-disabled", "true");
                         annotatedLink.target = "_blank";
                         annotatedLink.rel = "noopener";
                         const annotatedImage = makeElement("img", "annotated-thumb");
-                        annotatedImage.src = annotatedLink.href;
                         annotatedImage.alt = `PPE detections annotated for ${record.original_filename}`;
                         annotatedImage.loading = "lazy";
                         annotatedLink.appendChild(annotatedImage);
-                        annotatedCell.appendChild(annotatedLink);
+                        annotatedCell.append(annotatedLink, downloadButton);
+                        annotatedMedia.push({ element: annotatedImage, url: mediaUrl, link: annotatedLink, downloadButton, filename: record.annotated_filename });
                     }
                 } else {
                     annotatedCell.textContent = "Not generated";
@@ -603,9 +691,30 @@ async function initResultsPage() {
                 row.append(linkCell);
                 return row;
             }));
+            revokeDetachedMediaUrls();
+            annotatedMedia.forEach(({ element, url, link, downloadButton, filename }) => {
+                loadAuthenticatedMedia(element, url)
+                    .then((objectUrl) => {
+                        if (!objectUrl) return;
+                        if (link) {
+                            link.href = objectUrl;
+                            link.removeAttribute("aria-disabled");
+                        }
+                        downloadButton.disabled = false;
+                        downloadButton.addEventListener("click", () => {
+                            downloadAuthenticatedMedia(element, filename);
+                        });
+                    })
+                    .catch(() => {
+                        const unavailable = makeElement("span", "muted-copy", "Annotated media unavailable");
+                        element.parentElement?.replaceChildren(unavailable);
+                        revokeDetachedMediaUrls();
+                    });
+            });
             emptyState.hidden = items.length > 0;
         } catch (error) {
             tableBody.replaceChildren();
+            revokeDetachedMediaUrls();
             emptyState.hidden = false;
             emptyState.querySelector("h2").textContent = "Results could not be loaded";
             emptyState.querySelector("p").textContent = error.message;
@@ -711,17 +820,28 @@ async function initAnalysisDetailPage() {
         if (record.annotated_filename && record.status === "completed") {
             const annotationUrl = `/api/results/${encodeURIComponent(record.analysis_id)}/annotated`;
             const annotatedImage = document.getElementById("detailAnnotatedImage");
-            annotatedImage.src = annotationUrl;
+            const annotatedVideo = document.getElementById("detailAnnotatedVideo");
+            const isVideo = record.media_type === "video";
+            const annotatedElement = isVideo ? annotatedVideo : annotatedImage;
+            annotatedImage.hidden = isVideo;
+            annotatedVideo.hidden = !isVideo;
             figure.hidden = false;
-            download.href = `${annotationUrl}?download=true`;
-            download.download = record.annotated_filename;
             download.hidden = false;
-            annotatedImage.addEventListener("error", () => {
-                figure.hidden = true;
-                download.hidden = true;
-                annotationEmpty.textContent = "The saved annotation is no longer available.";
-                annotationEmpty.hidden = false;
-            }, { once: true });
+            download.disabled = true;
+            loadAuthenticatedMedia(annotatedElement, annotationUrl)
+                .then((objectUrl) => {
+                    if (!objectUrl) return;
+                    download.disabled = false;
+                    download.addEventListener("click", () => {
+                        downloadAuthenticatedMedia(annotatedElement, record.annotated_filename);
+                    });
+                })
+                .catch(() => {
+                    figure.hidden = true;
+                    download.hidden = true;
+                    annotationEmpty.textContent = "The saved annotation is no longer available.";
+                    annotationEmpty.hidden = false;
+                });
         } else {
             annotationEmpty.textContent = "No annotated image was generated for this analysis.";
             annotationEmpty.hidden = false;
@@ -1057,11 +1177,21 @@ async function initAnalyticsPage() {
     await load();
 }
 
-setActiveNavigation();
-refreshSystemStatus();
-if (pageName === "home") initHomePage();
-if (pageName === "upload") initUploadPage();
-if (pageName === "workflow") initWorkflowPage();
-if (pageName === "results") initResultsPage();
-if (pageName === "analytics") initAnalyticsPage();
-if (pageName === "analysis-detail") initAnalysisDetailPage();
+async function startApplication() {
+    await VigilantAuth.init();
+    await VigilantAuth.requireAuth();
+    if (!VigilantAuth.getUserProfile()) return;
+
+    setActiveNavigation();
+    refreshSystemStatus();
+    if (pageName === "home") initHomePage();
+    if (pageName === "upload") initUploadPage();
+    if (pageName === "workflow") initWorkflowPage();
+    if (pageName === "results") initResultsPage();
+    if (pageName === "analytics") initAnalyticsPage();
+    if (pageName === "analysis-detail") initAnalysisDetailPage();
+}
+
+startApplication().catch((error) => {
+    console.error("Application authentication failed:", error);
+});

@@ -1,4 +1,5 @@
 import re
+from uuid import uuid4
 from fastapi.testclient import TestClient
 
 from backend.database import create_analysis, get_analysis
@@ -47,7 +48,7 @@ def test_missing_analysis_returns_404():
 
 def test_report_with_safety_assessment():
     # Create an in-memory analysis record with safety assessment
-    test_id = "test-assessment-pdf-001"
+    test_id = f"test-assessment-pdf-{uuid4().hex}"
     create_analysis({
         "analysis_id": test_id,
         "original_filename": "safety_test.jpg",

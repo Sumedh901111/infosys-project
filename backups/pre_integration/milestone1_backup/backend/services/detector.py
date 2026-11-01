@@ -1,0 +1,311 @@
+import importlib.util
+import logging
+import os
+import re
+import threading
+from pathlib import Path
+from uuid import uuid4
+
+import cv2
+
+BASE_DIR = Path(__file__).resolve().parents[2]
+DEFAULT_MODEL_PATH = (
+    BASE_DIR / "runs" / "detect" / "runs" / "ppe" / "vigilantai_ppe" / "weights" / "best.pt"
+)
+ANNOTATED_DIR = BASE_DIR / "results" / "annotated"
+PPE_NAME_MARKERS = {
+    "boot",
+    "boots",
+    "earplug",
+    "earplugs",
+    "glove",
+    "gloves",
+    "goggle",
+    "goggles",
+    "hardhat",
+    "helmet",
+    "harness",
+    "mask",
+    "ppe",
+    "respirator",
+    "vest",
+    "visor",
+}
+AUXILIARY_CLASS_MARKERS = {"none", "person"}
+
+logger = logging.getLogger(__name__)
+_model = None
+_model_key = None
+_model_classes = ()
+_selected_class_ids = ()
+_last_load_error = None
+_load_lock = threading.Lock()
+_inference_lock = threading.Lock()
+
+
+class DetectorError(Exception):
+    """A user-safe model loading or inference error."""
+
+
+def _normalize_name(value: str) -> str:
+    return re.sub(r"[^a-z0-9]+", " ", value.casefold()).strip()
+
+
+def _configured_path() -> Path:
+    configured_path = os.environ.get("PPE_MODEL_PATH")
+    if configured_path and configured_path.strip():
+        model_path = Path(configured_path.strip()).expanduser()
+        if not model_path.is_absolute():
+            model_path = BASE_DIR / model_path
+    else:
+        model_path = DEFAULT_MODEL_PATH
+
+    if model_path.suffix.casefold() != ".pt":
+        raise DetectorError("PPE_MODEL_PATH must point to a local .pt checkpoint.")
+
+    try:
+        resolved_path = model_path.resolve(strict=True)
+    except OSError as error:
+        raise DetectorError(
+            f"PPE checkpoint was not found at '{model_path}'. Set PPE_MODEL_PATH to a readable local .pt file."
+        ) from error
+
+    if not resolved_path.is_file() or not os.access(resolved_path, os.R_OK):
+        raise DetectorError(
+            f"PPE checkpoint is not a readable file: '{resolved_path}'."
+        )
+    return resolved_path
+
+
+def _path_key(path: Path) -> tuple[str, int, str]:
+    try:
+        modified_at = path.stat().st_mtime_ns
+    except OSError as error:
+        raise DetectorError(
+            "The configured local PPE checkpoint is no longer accessible."
+        ) from error
+    return str(path), modified_at, os.environ.get("PPE_CLASS_NAMES", "")
+
+
+def _name_mapping(names) -> dict[int, str]:
+    if isinstance(names, dict):
+        return {int(class_id): str(name) for class_id, name in names.items()}
+    if isinstance(names, (list, tuple)):
+        return {class_id: str(name) for class_id, name in enumerate(names)}
+    raise DetectorError("The checkpoint does not expose a YOLO class-name mapping.")
+
+
+def _select_ppe_classes(names: dict[int, str]) -> tuple[int, ...]:
+    configured_names = os.environ.get("PPE_CLASS_NAMES", "")
+    if configured_names.strip():
+        requested = {_normalize_name(name) for name in configured_names.split(",") if name.strip()}
+        mapping = {_normalize_name(name): class_id for class_id, name in names.items()}
+        missing = requested - mapping.keys()
+        if missing:
+            raise DetectorError(
+                "PPE_CLASS_NAMES contains labels that are not present in the model. "
+                "Use the exact class labels reported by the checkpoint."
+            )
+        selected = tuple(
+            class_id for class_id, name in names.items()
+            if _normalize_name(name) in requested
+        )
+    else:
+        selected = tuple(
+            class_id for class_id, name in names.items()
+            if (
+                PPE_NAME_MARKERS | AUXILIARY_CLASS_MARKERS
+            ).intersection(_normalize_name(name).split())
+        )
+
+    selected_names = [names[class_id] for class_id in selected]
+    selected_is_ppe = any(
+        PPE_NAME_MARKERS.intersection(_normalize_name(name).split())
+        for name in selected_names
+    )
+    if not selected or not selected_is_ppe:
+        raise DetectorError(
+            "The selected checkpoint labels do not identify PPE categories. Configure "
+            "PPE_CLASS_NAMES with exact helmet, vest, glove, eye-protection, or other "
+            "PPE labels from a PPE-trained model."
+        )
+    return selected
+
+
+def _load_model():
+    global _model, _model_key, _model_classes, _selected_class_ids, _last_load_error
+
+    path = _configured_path()
+    key = _path_key(path)
+    if importlib.util.find_spec("ultralytics") is None:
+        raise DetectorError(
+            "PPE detection is unavailable: Ultralytics is not installed in this Python environment."
+        )
+
+    if _model is not None and _model_key == key:
+        return _model
+
+    with _load_lock:
+        if _model is not None and _model_key == key:
+            return _model
+        try:
+            from ultralytics import YOLO
+
+            logger.warning(
+                "Loading a local YOLO checkpoint. Only load .pt files from sources you trust."
+            )
+            model = YOLO(str(path))
+            names = _name_mapping(model.names)
+            selected_class_ids = _select_ppe_classes(names)
+        except DetectorError as error:
+            _last_load_error = (key, str(error))
+            raise
+        except Exception as error:
+            logger.exception("Failed to load the configured local PPE checkpoint")
+            safe_error = DetectorError(
+                "The configured PPE checkpoint could not be loaded. Check that it is "
+                "a trusted, compatible Ultralytics .pt model and that its class labels are correct."
+            )
+            _last_load_error = (key, str(safe_error))
+            raise safe_error from error
+
+        _model = model
+        _model_key = key
+        _model_classes = tuple(names[class_id] for class_id in selected_class_ids)
+        _selected_class_ids = selected_class_ids
+        _last_load_error = None
+        return _model
+
+
+def detector_status() -> dict:
+    try:
+            _configured_path()
+    except DetectorError as error:
+        return {"available": False, "configured": False, "message": str(error)}
+
+    try:
+        _load_model()
+    except DetectorError as error:
+        return {
+            "available": False,
+            "configured": True,
+            "message": str(error),
+        }
+
+    return {
+        "available": True,
+        "configured": True,
+        "classes": list(_model_classes),
+        "message": "A local PPE model is loaded and ready for inference.",
+    }
+
+
+def run_ppe_inference(media_path: Path, media_type: str) -> dict:
+    model = _load_model()
+    if media_type not in {"image", "video"}:
+        raise DetectorError("Unsupported media type for PPE inference.")
+
+    try:
+        with _inference_lock:
+            conf_threshold = float(os.getenv("DETECTOR_CONF_THRESHOLD", "0.25"))
+            frame_interval = int(os.getenv("VIDEO_FRAME_INTERVAL", "5"))
+            results = model.predict(
+                source=str(media_path),
+                conf=conf_threshold,
+                classes=list(_selected_class_ids),
+                stream=media_type == "video",
+                verbose=False,
+            )
+            detections = []
+            annotation_result = None
+            annotated_frames = []
+            for frame_index, result in enumerate(results):
+                # Apply frame sampling for video to reduce processing load
+                if media_type == "video":
+                    frame_interval = int(os.getenv("VIDEO_FRAME_INTERVAL", "5"))
+                    if frame_interval > 1 and (frame_index % frame_interval) != 0:
+                        continue
+                if media_type == "image":
+                    annotation_result = result
+                names = _name_mapping(result.names)
+                boxes = result.boxes
+                if boxes is None:
+                    continue
+                for box in boxes:
+                    class_id = int(box.cls.item())
+                    class_name = names.get(class_id)
+                    if class_name is None or class_id not in _selected_class_ids:
+                        continue
+                    coordinates = [round(float(value), 2) for value in box.xyxy[0].tolist()]
+                    detection = {
+                        "class_id": class_id,
+                        "class_name": class_name,
+                        "confidence": round(float(box.conf.item()), 6),
+                        "bbox_xyxy": coordinates,
+                    }
+                    if media_type == "video":
+                        detection["frame_index"] = frame_index
+                        # Capture annotated frame for video output
+                        annotated_frames.append(result.plot())
+                    detections.append(detection)
+    except Exception as error:
+        logger.exception("PPE inference failed for a validated upload")
+        raise DetectorError(
+            "PPE inference failed for this file. Verify that its media format and the "
+            "configured model are compatible."
+        ) from error
+
+    annotated_filename = None
+    try:
+        ANNOTATED_DIR.mkdir(parents=True, exist_ok=True)
+        if media_type == "image" and annotation_result is not None:
+            # Single annotated JPEG for image
+            annotated_filename = f"{uuid4().hex}.jpg"
+            annotated_path = ANNOTATED_DIR / annotated_filename
+            if not cv2.imwrite(str(annotated_path), annotation_result.plot()):
+                annotated_path.unlink(missing_ok=True)
+                annotated_filename = None
+        elif media_type == "video" and annotated_frames:
+            # Annotated video output from collected frames
+            annotated_filename = f"{uuid4().hex}.mp4"
+            out_path = ANNOTATED_DIR / annotated_filename
+            cap = cv2.VideoCapture(str(media_path))
+            fps = cap.get(cv2.CAP_PROP_FPS)
+            if not fps or fps != fps:
+                fps = 20.0
+            cap.release()
+            writer = None
+            for frame_img in annotated_frames:
+                if writer is None:
+                    height, width = frame_img.shape[:2]
+                    # Try H.264 (avc1) first – widely supported in browsers
+                    fourcc = cv2.VideoWriter_fourcc(*"avc1")
+                    writer = cv2.VideoWriter(str(out_path), fourcc, fps, (width, height))
+                    if not writer.isOpened():
+                        # Fallback to mp4v (MPEG-4 Visual)
+                        fourcc = cv2.VideoWriter_fourcc(*"mp4v")
+                        writer = cv2.VideoWriter(str(out_path), fourcc, fps, (width, height))
+                        if not writer.isOpened():
+                            # Final fallback to XVID AVI
+                            fourcc = cv2.VideoWriter_fourcc(*"XVID")
+                            annotated_filename = f"{uuid4().hex}.avi"
+                            out_path = ANNOTATED_DIR / annotated_filename
+                            writer = cv2.VideoWriter(str(out_path), fourcc, fps, (width, height))
+                writer.write(frame_img)
+            if writer is not None:
+                writer.release()
+            # Verify that the video file was created
+            if not out_path.is_file():
+                logger.warning("Annotated video file was not created.")
+                annotated_filename = None
+        # If no annotated output could be created, keep filename as None
+    except Exception:
+        logger.exception("Could not generate annotated output")
+        if annotated_filename:
+            (ANNOTATED_DIR / annotated_filename).unlink(missing_ok=True)
+            annotated_filename = None
+
+    return {
+        "detections": detections,
+        "annotated_filename": annotated_filename,
+    }
