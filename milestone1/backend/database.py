@@ -81,8 +81,41 @@ def initialize_database() -> None:
             row["name"]
             for row in connection.execute("PRAGMA table_info(documents)").fetchall()
         }
-        if "owner_uid" not in document_columns:
-            connection.execute("ALTER TABLE documents ADD COLUMN owner_uid TEXT")
+        document_column_defs = {
+            "owner_uid": "TEXT",
+            "repository_id": "TEXT",
+            "category": "TEXT",
+            "title": "TEXT",
+            "extraction_status": "TEXT",
+            "extraction_error": "TEXT",
+            "indexing_status": "TEXT",
+            "chunk_count": "INTEGER DEFAULT 0",
+            "embedding_model": "TEXT",
+            "indexed_at": "TEXT",
+            "processing_status": "TEXT",
+        }
+        for column_name, column_type in document_column_defs.items():
+            if column_name not in document_columns:
+                connection.execute(
+                    f"ALTER TABLE documents ADD COLUMN {column_name} {column_type}"
+                )
+        connection.execute(
+            "UPDATE documents SET category = 'Other Documents' WHERE category IS NULL OR category = ''"
+        )
+        connection.execute(
+            "UPDATE documents SET processing_status = 'uploaded' WHERE processing_status IS NULL OR processing_status = ''"
+        )
+        connection.execute(
+            """
+            CREATE TABLE IF NOT EXISTS repositories (
+                repository_id TEXT PRIMARY KEY,
+                name TEXT NOT NULL,
+                description TEXT,
+                owner_uid TEXT NOT NULL,
+                created_at TEXT NOT NULL
+            )
+            """
+        )
         connection.execute(
             """
             CREATE TABLE IF NOT EXISTS media_uploads (
@@ -94,7 +127,10 @@ def initialize_database() -> None:
         )
         connection.execute("CREATE INDEX IF NOT EXISTS analyses_owner_idx ON analyses(owner_uid)")
         connection.execute("CREATE INDEX IF NOT EXISTS documents_owner_idx ON documents(owner_uid)")
+        connection.execute("CREATE INDEX IF NOT EXISTS documents_repository_idx ON documents(repository_id)")
+        connection.execute("CREATE INDEX IF NOT EXISTS documents_category_idx ON documents(category)")
         connection.execute("CREATE INDEX IF NOT EXISTS media_uploads_owner_idx ON media_uploads(owner_uid)")
+        connection.execute("CREATE INDEX IF NOT EXISTS repositories_owner_idx ON repositories(owner_uid)")
 
 
 def ownership_schema_ready() -> bool:
@@ -533,19 +569,41 @@ def analytics_summary(
     }
 
 
+def _serialize_document(row: sqlite3.Row | dict) -> dict:
+    data = dict(row)
+    data["indexed"] = bool(data.get("indexed"))
+    data["chunk_count"] = int(data.get("chunk_count") or 0)
+    data["category"] = data.get("category") or "Other Documents"
+    data["processing_status"] = data.get("processing_status") or "uploaded"
+    data["title"] = data.get("title") or data.get("original_filename")
+    return data
+
+
 def save_document_record(record: dict) -> dict:
     with database_connection() as connection:
         connection.execute(
             """
             INSERT INTO documents (
-                stored_name, original_filename, file_type, size_bytes, created_at, indexed, owner_uid
-            ) VALUES (?, ?, ?, ?, ?, ?, ?)
+                stored_name, original_filename, file_type, size_bytes, created_at, indexed,
+                owner_uid, repository_id, category, title, extraction_status, extraction_error,
+                indexing_status, chunk_count, embedding_model, indexed_at, processing_status
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             ON CONFLICT(stored_name) DO UPDATE SET
                 original_filename = excluded.original_filename,
                 file_type = excluded.file_type,
                 size_bytes = excluded.size_bytes,
-                indexed = excluded.indexed
-                , owner_uid = COALESCE(documents.owner_uid, excluded.owner_uid)
+                indexed = excluded.indexed,
+                owner_uid = COALESCE(documents.owner_uid, excluded.owner_uid),
+                repository_id = COALESCE(excluded.repository_id, documents.repository_id),
+                category = COALESCE(excluded.category, documents.category),
+                title = COALESCE(excluded.title, documents.title),
+                extraction_status = COALESCE(excluded.extraction_status, documents.extraction_status),
+                extraction_error = excluded.extraction_error,
+                indexing_status = COALESCE(excluded.indexing_status, documents.indexing_status),
+                chunk_count = COALESCE(excluded.chunk_count, documents.chunk_count),
+                embedding_model = COALESCE(excluded.embedding_model, documents.embedding_model),
+                indexed_at = COALESCE(excluded.indexed_at, documents.indexed_at),
+                processing_status = COALESCE(excluded.processing_status, documents.processing_status)
             """,
             (
                 record["stored_name"],
@@ -555,48 +613,152 @@ def save_document_record(record: dict) -> dict:
                 record.get("created_at") or datetime.now(timezone.utc).isoformat(),
                 1 if record.get("indexed") else 0,
                 record.get("owner_uid"),
+                record.get("repository_id"),
+                record.get("category") or "Other Documents",
+                record.get("title") or record["original_filename"],
+                record.get("extraction_status"),
+                record.get("extraction_error"),
+                record.get("indexing_status"),
+                record.get("chunk_count") or 0,
+                record.get("embedding_model"),
+                record.get("indexed_at"),
+                record.get("processing_status") or "uploaded",
             ),
         )
     return get_document_record(record["stored_name"]) or {}
 
 
 def get_document_record(stored_name: str, owner_uid: str | None = None) -> dict | None:
-    owner_clause = " AND owner_uid = ?" if owner_uid is not None else ""
+    owner_clause = " AND d.owner_uid = ?" if owner_uid is not None else ""
     parameters = (stored_name, owner_uid) if owner_uid is not None else (stored_name,)
     with database_connection() as connection:
         row = connection.execute(
-            f"SELECT * FROM documents WHERE stored_name = ?{owner_clause}", parameters
+            f"""
+            SELECT d.*, r.name AS repository_name
+            FROM documents d
+            LEFT JOIN repositories r ON r.repository_id = d.repository_id
+            WHERE d.stored_name = ?{owner_clause}
+            """,
+            parameters,
         ).fetchone()
-    if not row:
-        return None
-    data = dict(row)
-    data["indexed"] = bool(data["indexed"])
-    return data
+    return _serialize_document(row) if row else None
 
 
 def update_document_indexed(stored_name: str, indexed: bool, owner_uid: str | None = None) -> None:
+    update_document_index_state(
+        stored_name,
+        indexed=indexed,
+        indexing_status="indexed" if indexed else "not_indexed",
+        owner_uid=owner_uid,
+    )
+
+
+def update_document_index_state(
+    stored_name: str,
+    *,
+    indexed: bool,
+    indexing_status: str,
+    chunk_count: int | None = None,
+    embedding_model: str | None = None,
+    indexed_at: str | None = None,
+    owner_uid: str | None = None,
+) -> None:
+    assignments = ["indexed = ?", "indexing_status = ?"]
+    parameters: list = [1 if indexed else 0, indexing_status]
+    if chunk_count is not None:
+        assignments.append("chunk_count = ?")
+        parameters.append(chunk_count)
+    if embedding_model is not None:
+        assignments.append("embedding_model = ?")
+        parameters.append(embedding_model)
+    if indexed_at is not None:
+        assignments.append("indexed_at = ?")
+        parameters.append(indexed_at)
     owner_clause = " AND owner_uid = ?" if owner_uid is not None else ""
-    parameters = (1 if indexed else 0, stored_name, owner_uid) if owner_uid is not None else (1 if indexed else 0, stored_name)
+    parameters.append(stored_name)
+    if owner_uid is not None:
+        parameters.append(owner_uid)
     with database_connection() as connection:
         connection.execute(
-            f"UPDATE documents SET indexed = ? WHERE stored_name = ?{owner_clause}",
+            f"UPDATE documents SET {', '.join(assignments)} WHERE stored_name = ?{owner_clause}",
             parameters,
         )
 
 
-def list_document_records(owner_uid: str | None = None) -> list[dict]:
-    where_clause = " WHERE owner_uid = ?" if owner_uid is not None else ""
+def update_document_extraction_state(
+    stored_name: str,
+    *,
+    extraction_status: str,
+    extraction_error: str | None = None,
+    title: str | None = None,
+    processing_status: str | None = None,
+) -> None:
+    assignments = ["extraction_status = ?", "extraction_error = ?"]
+    parameters: list = [extraction_status, extraction_error]
+    if title:
+        assignments.append("title = ?")
+        parameters.append(title)
+    if processing_status:
+        assignments.append("processing_status = ?")
+        parameters.append(processing_status)
+    parameters.append(stored_name)
+    with database_connection() as connection:
+        connection.execute(
+            f"UPDATE documents SET {', '.join(assignments)} WHERE stored_name = ?",
+            parameters,
+        )
+
+
+def list_document_records(
+    owner_uid: str | None = None,
+    *,
+    repository_id: str | None = None,
+    category: str | None = None,
+    file_type: str | None = None,
+    status: str | None = None,
+    title: str | None = None,
+) -> list[dict]:
+    conditions = []
+    parameters: list = []
+    if owner_uid is not None:
+        conditions.append("d.owner_uid = ?")
+        parameters.append(owner_uid)
+    if repository_id:
+        conditions.append("d.repository_id = ?")
+        parameters.append(repository_id)
+    if category:
+        conditions.append("d.category = ?")
+        parameters.append(category)
+    if file_type:
+        conditions.append("UPPER(d.file_type) = ?")
+        parameters.append(file_type.upper())
+    if title:
+        conditions.append("(d.title LIKE ? OR d.original_filename LIKE ?)")
+        like = f"%{title}%"
+        parameters.extend([like, like])
+    if status:
+        normalized = status.strip().lower()
+        if normalized == "indexed":
+            conditions.append("d.indexed = 1")
+        elif normalized == "uploaded":
+            conditions.append("(d.extraction_status IS NULL OR d.extraction_status = '')")
+        else:
+            conditions.append("(LOWER(d.extraction_status) = ? OR LOWER(d.processing_status) = ? OR LOWER(d.indexing_status) = ?)")
+            parameters.extend([normalized, normalized, normalized])
+
+    where_clause = " WHERE " + " AND ".join(conditions) if conditions else ""
     with database_connection() as connection:
         rows = connection.execute(
-            f"SELECT * FROM documents{where_clause} ORDER BY created_at DESC",
-            (owner_uid,) if owner_uid is not None else (),
+            f"""
+            SELECT d.*, r.name AS repository_name
+            FROM documents d
+            LEFT JOIN repositories r ON r.repository_id = d.repository_id
+            {where_clause}
+            ORDER BY d.created_at DESC
+            """,
+            parameters,
         ).fetchall()
-    results = []
-    for row in rows:
-        item = dict(row)
-        item["indexed"] = bool(item["indexed"])
-        results.append(item)
-    return results
+    return [_serialize_document(row) for row in rows]
 
 
 def delete_document_record(stored_name: str, owner_uid: str | None = None) -> None:
@@ -605,4 +767,79 @@ def delete_document_record(stored_name: str, owner_uid: str | None = None) -> No
     with database_connection() as connection:
         connection.execute(
             f"DELETE FROM documents WHERE stored_name = ?{owner_clause}", parameters
+        )
+
+
+def create_repository(record: dict) -> dict:
+    with database_connection() as connection:
+        connection.execute(
+            """
+            INSERT INTO repositories (repository_id, name, description, owner_uid, created_at)
+            VALUES (?, ?, ?, ?, ?)
+            """,
+            (
+                record["repository_id"],
+                record["name"].strip(),
+                (record.get("description") or "").strip(),
+                record["owner_uid"],
+                record.get("created_at") or datetime.now(timezone.utc).isoformat(),
+            ),
+        )
+    return get_repository(record["repository_id"]) or {}
+
+
+def get_repository(repository_id: str, owner_uid: str | None = None) -> dict | None:
+    owner_clause = " AND owner_uid = ?" if owner_uid is not None else ""
+    parameters = (repository_id, owner_uid) if owner_uid is not None else (repository_id,)
+    with database_connection() as connection:
+        row = connection.execute(
+            f"SELECT * FROM repositories WHERE repository_id = ?{owner_clause}",
+            parameters,
+        ).fetchone()
+    return dict(row) if row else None
+
+
+def list_repositories(owner_uid: str | None = None) -> list[dict]:
+    conditions = []
+    parameters: list = []
+    if owner_uid is not None:
+        conditions.append("r.owner_uid = ?")
+        parameters.append(owner_uid)
+    where_clause = " WHERE " + " AND ".join(conditions) if conditions else ""
+    with database_connection() as connection:
+        rows = connection.execute(
+            f"""
+            SELECT r.*, COUNT(d.stored_name) AS document_count
+            FROM repositories r
+            LEFT JOIN documents d ON d.repository_id = r.repository_id
+            {where_clause}
+            GROUP BY r.repository_id
+            ORDER BY r.name COLLATE NOCASE
+            """,
+            parameters,
+        ).fetchall()
+    results = []
+    for row in rows:
+        item = dict(row)
+        item["document_count"] = int(item.get("document_count") or 0)
+        results.append(item)
+    return results
+
+
+def delete_repository(repository_id: str, owner_uid: str | None = None) -> None:
+    record = get_repository(repository_id, owner_uid=owner_uid)
+    if not record:
+        return
+    with database_connection() as connection:
+        linked = connection.execute(
+            "SELECT COUNT(*) FROM documents WHERE repository_id = ?",
+            (repository_id,),
+        ).fetchone()[0]
+        if linked:
+            raise ValueError("Repository still contains documents. Move or delete them first.")
+        owner_clause = " AND owner_uid = ?" if owner_uid is not None else ""
+        parameters = (repository_id, owner_uid) if owner_uid is not None else (repository_id,)
+        connection.execute(
+            f"DELETE FROM repositories WHERE repository_id = ?{owner_clause}",
+            parameters,
         )

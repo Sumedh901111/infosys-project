@@ -271,3 +271,69 @@ def test_second_user_cannot_access_admin_analysis_or_document_routes(monkeypatch
     for method, path in paths:
         response = client.request(method, path, headers=headers)
         assert response.status_code == 403, (path, response.text)
+
+
+def test_semantic_search_preserves_full_chunks_and_ranks_all_formats(monkeypatch, api_client):
+    api, client = api_client
+    monkeypatch.setattr(auth, "_firebase_app", object())
+    monkeypatch.setattr(auth, "_admin_uid", "admin-uid")
+    monkeypatch.setattr(auth, "_init_firebase", lambda: None)
+    monkeypatch.setattr(
+        auth,
+        "verify_id_token",
+        lambda token: {"uid": "admin-uid", "email": "admin@example.test"},
+    )
+    hits = [
+        {
+            "chunk_id": "pdf-chunk",
+            "stored_name": "policy.pdf",
+            "original_filename": "policy.pdf",
+            "page": 2,
+            "chunk_index": 1,
+            "distance": 0.2,
+            "similarity": 0.8,
+            "text": "Full PDF passage from the stored chunk.",
+        },
+        {
+            "chunk_id": "docx-chunk",
+            "stored_name": "policy.docx",
+            "original_filename": "policy.docx",
+            "page": None,
+            "chunk_index": 3,
+            "distance": 0.1,
+            "similarity": 0.9,
+            "text": "Full DOCX passage from the stored chunk.",
+        },
+        {
+            "chunk_id": "txt-chunk",
+            "stored_name": "policy.txt",
+            "original_filename": "policy.txt",
+            "page": None,
+            "chunk_index": 0,
+            "distance": 0.05,
+            "similarity": 0.95,
+            "text": "Full TXT passage from the stored chunk.",
+        },
+    ]
+    monkeypatch.setattr(api, "total_chunks", lambda owner_uid=None: len(hits))
+    monkeypatch.setattr(api, "is_ready", lambda: True)
+    monkeypatch.setattr(api, "embed_query", lambda _query: [0.0])
+    monkeypatch.setattr(api, "vector_search", lambda *args, **kwargs: hits)
+
+    response = client.post(
+        "/api/knowledge/search",
+        headers={"Authorization": "Bearer admin-token"},
+        json={"query": "fall protection", "top_k": 5},
+    )
+
+    assert response.status_code == 200, response.text
+    results = response.json()["results"]
+    assert [item["stored_name"] for item in results] == ["policy.txt", "policy.docx", "policy.pdf"]
+    assert [item["text"] for item in results] == [
+        "Full TXT passage from the stored chunk.",
+        "Full DOCX passage from the stored chunk.",
+        "Full PDF passage from the stored chunk.",
+    ]
+    assert results[0]["chunk_index"] == 0 and results[0]["page"] is None
+    assert results[1]["chunk_index"] == 3 and results[1]["page"] is None
+    assert results[2]["chunk_index"] == 1 and results[2]["page"] == 2

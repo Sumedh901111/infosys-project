@@ -4,9 +4,10 @@ from datetime import date
 import json
 import logging
 import re
+from typing import Literal
 from uuid import uuid4
 
-from fastapi import FastAPI, File, HTTPException, Query, Request, Response, UploadFile
+from fastapi import FastAPI, File, Form, HTTPException, Query, Request, Response, UploadFile
 from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
@@ -15,24 +16,29 @@ from starlette.concurrency import run_in_threadpool
 from backend.database import (
     analytics_summary,
     create_analysis,
+    create_repository,
+    delete_document_record,
+    delete_repository,
     get_analysis,
     get_document_record,
+    get_repository,
+    initialize_database,
     list_analyses,
     list_document_records,
+    list_repositories,
     ownership_schema_ready,
     register_media_upload,
-    save_document_record,
+    update_document_extraction_state,
     update_document_indexed,
 )
 from backend.auth import get_current_user, is_auth_enabled
-from backend.documind.chunking import chunk_document
 from backend.documind.config import EXTRACTED_DIR, VECTOR_STORE_DIR, ensure_document_directories
 from backend.documind.document_upload import save_uploaded_document, validate_stored_document
-from backend.documind.embeddings import embed_query, embed_texts, get_model_name
+from backend.documind.embeddings import embed_query, get_model_name
 from backend.documind.extraction import extract_document_text, persist_extracted_document
+from backend.documind.indexing import extracted_json_path, index_extracted_document
 from backend.documind.semantic_search import keyword_search_documents
 from backend.documind.vector_store import (
-    add_chunks,
     get_document_chunks,
     indexed_doc_ids,
     init_vector_store,
@@ -42,6 +48,7 @@ from backend.documind.vector_store import (
     search as vector_search,
     total_chunks,
 )
+from backend.repositories import CATEGORY_DESCRIPTIONS, DOCUMENT_CATEGORIES, normalize_category
 from backend.services.detector import (
     ANNOTATED_DIR,
     DetectorError,
@@ -63,6 +70,7 @@ FRONTEND_DIR = BASE_DIR / "frontend"
 UPLOAD_DIR = BASE_DIR / "uploads"
 UPLOAD_DIR.mkdir(parents=True, exist_ok=True)
 ensure_document_directories()
+initialize_database()
 logger = logging.getLogger(__name__)
 
 
@@ -71,17 +79,28 @@ def ensure_vector_store_ready() -> None:
         init_vector_store(VECTOR_STORE_DIR)
 
 
-ensure_vector_store_ready()
-
-
 class SemanticSearchRequest(BaseModel):
     query: str = Field(..., min_length=1, max_length=2000)
-    top_k: int = Field(default=5, ge=1, le=50)
+    top_k: int = Field(default=8, ge=1, le=50)
+    mode: Literal["semantic", "keyword"] = "semantic"
+    repository_id: str | None = None
+    category: str | None = None
+
+
+class RepositoryCreateRequest(BaseModel):
+    name: str = Field(..., min_length=1, max_length=120)
+    description: str = Field(default="", max_length=500)
+
+
+class RebuildIndexRequest(BaseModel):
+    confirmed: bool
 
 
 @app.on_event("startup")
 def initialize_document_intelligence():
     try:
+        initialize_database()
+        ensure_document_directories()
         ensure_vector_store_ready()
         logger.info("Document intelligence vector store initialised.")
     except Exception:
@@ -101,6 +120,8 @@ async def prevent_frontend_cache(request: Request, call_next):
         "/results",
         "/analytics",
         "/analysis-detail",
+        "/documents",
+        "/knowledge",
         "/style.css",
         "/app.js",
     } or path.startswith("/analysis/"):
@@ -472,6 +493,11 @@ def documents_page():
     return FileResponse(FRONTEND_DIR / "documents.html")
 
 
+@app.get("/knowledge", include_in_schema=False)
+def knowledge_page():
+    return FileResponse(FRONTEND_DIR / "knowledge.html")
+
+
 @app.get("/analysis/{analysis_id}", include_in_schema=False)
 def analysis_detail_page(analysis_id: str, request: Request):
     user = get_current_user(request)
@@ -489,28 +515,128 @@ def analysis_detail_query_page(request: Request, id: str | None = None):
 
 
 @app.get("/api/search")
-def keyword_search(q: str, request: Request):
+def keyword_search(
+    q: str,
+    request: Request,
+    repository_id: str | None = None,
+    category: str | None = None,
+):
     query = q.strip()
     if not query:
         raise HTTPException(status_code=400, detail="Search query cannot be empty.")
-    results = keyword_search_documents(query, owner_uid=user_owner_scope(request.state.user))
+    results = keyword_search_documents(
+        query,
+        owner_uid=user_owner_scope(request.state.user),
+        repository_id=repository_id,
+        category=category,
+    )
     return {"query": query, "total_results": len(results), "results": results}
 
 
+@app.get("/api/repositories")
+def repositories(request: Request):
+    return {"repositories": list_repositories(owner_uid=user_owner_scope(request.state.user))}
+
+
+@app.post("/api/repositories")
+def create_document_repository(body: RepositoryCreateRequest, request: Request):
+    owner_uid = request.state.user["uid"]
+    name = body.name.strip()
+    if not name:
+        raise HTTPException(status_code=400, detail="Repository name cannot be blank.")
+    existing = list_repositories(owner_uid=user_owner_scope(request.state.user))
+    if any(item["name"].casefold() == name.casefold() for item in existing):
+        raise HTTPException(status_code=409, detail="A repository with this name already exists.")
+    return create_repository({
+        "repository_id": uuid4().hex,
+        "name": name,
+        "description": body.description,
+        "owner_uid": owner_uid,
+    })
+
+
+@app.delete("/api/repositories/{repository_id}")
+def remove_document_repository(repository_id: str, request: Request):
+    owner_uid = user_owner_scope(request.state.user)
+    if not get_repository(repository_id, owner_uid=owner_uid):
+        raise HTTPException(status_code=404, detail="Repository not found.")
+    try:
+        delete_repository(repository_id, owner_uid=owner_uid)
+    except ValueError as error:
+        raise HTTPException(status_code=409, detail=str(error)) from error
+    return {"message": "Empty repository deleted.", "repository_id": repository_id}
+
+
 @app.post("/api/documents/upload")
-async def upload_document(request: Request, file: UploadFile = File(...)):
-    result = await save_uploaded_document(file, request.state.user["uid"])
-    result.pop("path", None)
-    return result
+async def upload_document(
+    request: Request,
+    file: UploadFile | None = File(default=None),
+    files: list[UploadFile] | None = File(default=None),
+    repository_id: str | None = Form(default=None),
+    category: str | None = Form(default=None),
+    title: str | None = Form(default=None),
+):
+    incoming_files = ([file] if file is not None else []) + (files or [])
+    if not incoming_files:
+        raise HTTPException(status_code=400, detail="Choose at least one document to upload.")
+
+    user = request.state.user
+    if repository_id and not get_repository(
+        repository_id, owner_uid=user_owner_scope(user)
+    ):
+        raise HTTPException(status_code=404, detail="Repository not found.")
+
+    uploaded = []
+    failures = []
+    for incoming in incoming_files:
+        try:
+            result = await save_uploaded_document(
+                incoming,
+                user["uid"],
+                repository_id=repository_id,
+                category=category,
+                title=title if len(incoming_files) == 1 else None,
+            )
+            result.pop("path", None)
+            uploaded.append(result)
+        except HTTPException as error:
+            failures.append({"filename": incoming.filename, "error": error.detail})
+
+    if len(incoming_files) == 1:
+        if failures:
+            raise HTTPException(status_code=400, detail=failures[0]["error"])
+        return uploaded[0]
+    if failures and not uploaded:
+        raise HTTPException(status_code=400, detail={"failed": failures})
+    return {
+        "documents": uploaded,
+        "uploaded_count": len(uploaded),
+        "failed": failures,
+        "failed_count": len(failures),
+    }
 
 
 @app.get("/api/documents")
-def list_documents(request: Request):
+def list_documents(
+    request: Request,
+    repository_id: str | None = None,
+    category: str | None = None,
+    file_type: str | None = None,
+    status: str | None = None,
+    title: str | None = Query(None, max_length=200),
+):
     ensure_vector_store_ready()
     docs_dir = UPLOAD_DIR / "documents"
     documents = []
     owner_uid = user_owner_scope(request.state.user)
-    records = list_document_records(owner_uid=owner_uid)
+    records = list_document_records(
+        owner_uid=owner_uid,
+        repository_id=repository_id,
+        category=category,
+        file_type=file_type,
+        status=status,
+        title=title,
+    )
     indexed_set = indexed_doc_ids(owner_uid=owner_uid) if is_ready() else set()
     for meta in records:
         stored_name = meta["stored_name"]
@@ -526,11 +652,49 @@ def list_documents(request: Request):
             "stored_name": stored_name,
             "filename": orig_filename,
             "original_filename": orig_filename,
+            "title": meta.get("title") or orig_filename,
+            "file_type": meta.get("file_type"),
+            "repository_id": meta.get("repository_id"),
+            "repository": meta.get("repository_name") or "",
+            "category": meta.get("category"),
+            "created_at": meta.get("created_at"),
             "size_bytes": path.stat().st_size,
             "indexed": is_indexed,
-            "status": "uploaded",
+            "processing_status": meta.get("processing_status"),
+            "extraction_status": meta.get("extraction_status"),
+            "indexing_status": meta.get("indexing_status"),
+            "chunk_count": meta.get("chunk_count", 0),
+            "embedding_model": meta.get("embedding_model"),
+            "indexed_at": meta.get("indexed_at"),
+            "status": meta.get("extraction_status") or meta.get("processing_status") or "uploaded",
         })
     return {"documents": documents, "total": len(documents)}
+
+
+@app.get("/api/documents/{stored_name}/download")
+def download_document(stored_name: str, request: Request):
+    file_path, record = require_owned_document(stored_name, request.state.user)
+    return FileResponse(
+        file_path,
+        media_type="application/octet-stream",
+        filename=record.get("original_filename") or stored_name,
+    )
+
+
+@app.delete("/api/documents/{stored_name}")
+def delete_document(stored_name: str, request: Request):
+    file_path, _record = require_owned_document(stored_name, request.state.user)
+    owner_uid = user_owner_scope(request.state.user)
+    try:
+        remove_document(file_path.stem, owner_uid=owner_uid)
+    except Exception as error:
+        logger.exception("Failed to remove document chunks for %s", stored_name)
+        raise HTTPException(status_code=500, detail="Document index cleanup failed; document was retained.") from error
+
+    (EXTRACTED_DIR / f"{file_path.stem}.json").unlink(missing_ok=True)
+    file_path.unlink(missing_ok=True)
+    delete_document_record(stored_name, owner_uid=owner_uid)
+    return {"message": "Document and its indexed chunks were deleted.", "stored_name": stored_name}
 
 
 @app.post("/api/documents/{stored_name}/extract")
@@ -539,17 +703,38 @@ def extract_uploaded_document(stored_name: str, request: Request):
     orig_name = rec.get("original_filename") if rec else None
     if not orig_name and file_path.stem == "4110db65564245dfbcaca88f4f80c6f1":
         orig_name = "VigilantAI_Milestone1_Report.pdf"
-    result = extract_document_text(file_path, original_filename=orig_name)
+    result = extract_document_text(
+        file_path,
+        original_filename=orig_name,
+        document_type=rec.get("category"),
+    )
     output_path = persist_extracted_document(file_path, result)
+    extraction_status = result["status"]
+    extraction_message = {
+        "completed": "Document extraction completed.",
+        "ocr_required": "This scanned PDF requires OCR before its text can be indexed.",
+        "no_text_found": "No meaningful text was extracted from this document.",
+        "failed": "Document extraction failed.",
+    }.get(extraction_status, "Document extraction did not complete.")
+    update_document_extraction_state(
+        stored_name,
+        extraction_status=extraction_status,
+        extraction_error=result.get("error") or (
+            extraction_message if extraction_status != "completed" else None
+        ),
+        title=result.get("title"),
+        processing_status=extraction_status,
+    )
     return {
-        "message": "Document extraction finished.",
+        "message": extraction_message,
         "document": stored_name,
         "filename": result.get("filename", stored_name),
-        "processing_status": result["status"],
+        "processing_status": extraction_status,
         "character_count": result["character_count"],
         "page_count": result["page_count"],
         "extracted_data_file": output_path.name,
         "preview": result["text"][:1000],
+        "error": result.get("error"),
     }
 
 
@@ -569,22 +754,6 @@ def index_document(
     ensure_vector_store_ready()
     file_path, rec = require_owned_document(stored_name, request.state.user)
     doc_id = file_path.stem
-    user = request.state.user
-    owner_uid = user_owner_scope(user)
-
-    # Check if already indexed and reindex not requested
-    if not reindex and is_ready() and is_document_indexed(doc_id, owner_uid=owner_uid):
-        existing_chunks = get_document_chunks(doc_id, owner_uid=owner_uid)
-        return {
-            "message": f"Document is already indexed with {len(existing_chunks)} chunks.",
-            "stored_name": stored_name,
-            "doc_id": doc_id,
-            "chunk_count": len(existing_chunks),
-            "embedding_model": get_model_name(),
-            "status": "already_indexed",
-            "indexed": True,
-        }
-
     extracted_path = EXTRACTED_DIR / f"{doc_id}.json"
     if not extracted_path.is_file():
         extract_uploaded_document(stored_name, request)
@@ -594,75 +763,16 @@ def index_document(
     except (ValueError, OSError) as error:
         raise HTTPException(status_code=500, detail=f"Failed to read extracted data: {error}") from error
 
-    full_text = (extracted.get("text") or "").strip()
-    if not full_text:
-        raise HTTPException(status_code=422, detail="Document contains no extractable text.")
-
-    # Preserve source filename
+    # Keep display metadata authoritative from the owned database record.
     if rec and rec.get("original_filename"):
         extracted["original_filename"] = rec["original_filename"]
         extracted["filename"] = rec["original_filename"]
-    elif doc_id == "4110db65564245dfbcaca88f4f80c6f1":
-        extracted["original_filename"] = "VigilantAI_Milestone1_Report.pdf"
-        extracted["filename"] = "VigilantAI_Milestone1_Report.pdf"
-
-    try:
-        chunks = chunk_document(extracted, stored_name=stored_name)
-    except Exception as error:
-        raise HTTPException(status_code=500, detail=f"Chunking failed: {error}") from error
-
-    if not chunks:
-        raise HTTPException(status_code=422, detail="No chunks produced from document text.")
-
-    try:
-        texts = [chunk["text"] for chunk in chunks]
-        vectors = embed_texts(texts)
-    except Exception as error:
-        raise HTTPException(status_code=500, detail=f"Embedding generation failed: {error}") from error
-
-    try:
-        remove_document(doc_id, owner_uid=owner_uid)
-    except Exception:
-        pass
-
-    metadatas = [
-        {
-            "doc_id": chunk["doc_id"],
-            "filename": chunk["filename"],
-            "original_filename": chunk.get("original_filename") or chunk["filename"],
-            "stored_name": chunk["stored_name"],
-            "chunk_index": chunk["chunk_index"],
-            "page": chunk["page"],
-            "owner_uid": user["uid"],
-        }
-        for chunk in chunks
-    ]
-
-    try:
-        added = add_chunks(
-            chunk_ids=[chunk["chunk_id"] for chunk in chunks],
-            texts=texts,
-            embeddings=vectors,
-            metadatas=metadatas,
-        )
-    except Exception as error:
-        raise HTTPException(status_code=500, detail=f"Vector store error: {error}") from error
-
-    # Verify insertion
-    if not is_document_indexed(doc_id, owner_uid=owner_uid):
-        raise HTTPException(status_code=500, detail="Vector store insertion could not be verified.")
-
-    update_document_indexed(stored_name, True, owner_uid=owner_uid)
-
-    return {
-        "message": "Document indexed successfully.",
-        "stored_name": stored_name,
-        "doc_id": doc_id,
-        "chunk_count": added,
-        "embedding_model": get_model_name(),
-        "status": "indexed",
-        "indexed": True,
-    }
+    return index_extracted_document(
+        stored_name,
+        extracted,
+        owner_uid=request.state.user["uid"],
+        reindex=reindex,
+    )
 
 
 @app.post("/api/documents/index-all")
@@ -688,6 +798,32 @@ def index_all_documents(request: Request):
         "message": "Batch indexing complete.",
         "indexed_count": len(results["indexed"]),
         "skipped_count": len(results["skipped"]),
+        "failed_count": len(results["failed"]),
+        **results,
+    }
+
+
+@app.post("/api/knowledge/rebuild")
+def rebuild_knowledge_index(body: RebuildIndexRequest, request: Request):
+    if not body.confirmed:
+        raise HTTPException(status_code=400, detail="Index rebuild requires explicit confirmation.")
+    ensure_vector_store_ready()
+    results = {"indexed": [], "failed": []}
+    owner_uid = user_owner_scope(request.state.user)
+    for record in list_document_records(owner_uid=owner_uid):
+        stored_name = record["stored_name"]
+        try:
+            response = index_document(stored_name, request, reindex=True)
+            results["indexed"].append({
+                "stored_name": stored_name,
+                "chunk_count": response["chunk_count"],
+            })
+        except HTTPException as error:
+            results["failed"].append({"stored_name": stored_name, "error": error.detail})
+        except Exception as error:
+            results["failed"].append({"stored_name": stored_name, "error": str(error)})
+    return {
+        "indexed_count": len(results["indexed"]),
         "failed_count": len(results["failed"]),
         **results,
     }
@@ -743,9 +879,24 @@ def semantic_search(body: SemanticSearchRequest, request: Request):
     query_text = body.query.strip()
     if not query_text:
         raise HTTPException(status_code=400, detail="Query cannot be empty.")
+    owner_uid = user_owner_scope(request.state.user)
+    if body.mode == "keyword":
+        matches = keyword_search_documents(
+            query_text,
+            owner_uid=owner_uid,
+            repository_id=body.repository_id,
+            category=body.category,
+        )
+        results = matches[:body.top_k]
+        return {
+            "query": query_text,
+            "mode": "keyword",
+            "top_k": body.top_k,
+            "total_results": len(results),
+            "results": results,
+        }
     if not is_ready():
         raise HTTPException(status_code=503, detail="Vector store is not initialised.")
-    owner_uid = user_owner_scope(request.state.user)
     if total_chunks(owner_uid=owner_uid) == 0:
         return {"query": query_text, "top_k": body.top_k, "total_results": 0, "results": []}
     try:
@@ -753,7 +904,13 @@ def semantic_search(body: SemanticSearchRequest, request: Request):
     except Exception as error:
         raise HTTPException(status_code=500, detail=f"Failed to generate query embedding: {error}") from error
     try:
-        hits = vector_search(query_vector, top_k=body.top_k, owner_uid=owner_uid)
+        hits = vector_search(
+            query_vector,
+            top_k=body.top_k,
+            owner_uid=owner_uid,
+            repository_id=body.repository_id,
+            category=body.category,
+        )
     except Exception as error:
         raise HTTPException(status_code=500, detail=f"Vector search failed: {error}") from error
     results = []
@@ -783,11 +940,27 @@ def semantic_search(body: SemanticSearchRequest, request: Request):
             "stored_name": stored_name,
             "page": page_value,
             "chunk_index": hit.get("chunk_index", 0),
+            "repository_id": hit.get("repository_id") or "",
+            "repository": hit.get("repository") or "",
+            "category": hit.get("category") or "",
+            "section_heading": hit.get("section_heading") or "",
             "similarity": hit.get("similarity", 0),
             "distance": hit.get("distance", 1),
             "text": hit.get("text", ""),
         })
-    return {"query": query_text, "top_k": body.top_k, "total_results": len(results), "results": results}
+    results.sort(
+        key=lambda result: (
+            float(result["distance"]),
+            -float(result["similarity"]),
+        )
+    )
+    return {
+        "query": query_text,
+        "mode": "semantic",
+        "top_k": body.top_k,
+        "total_results": len(results),
+        "results": results,
+    }
 
 
 app.mount("/", StaticFiles(directory=FRONTEND_DIR), name="frontend")

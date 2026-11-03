@@ -7,6 +7,9 @@ from zipfile import BadZipFile, ZipFile
 
 from fastapi import HTTPException, UploadFile
 
+from backend.database import save_document_record
+from backend.repositories import normalize_category
+
 from .config import ALLOWED_EXTENSIONS, MAX_FILE_SIZE, UPLOAD_DIR
 
 
@@ -43,7 +46,14 @@ def validate_document_file(filename: str | None, content: bytes) -> str:
     return extension
 
 
-async def save_uploaded_document(file: UploadFile, owner_uid: str) -> dict:
+async def save_uploaded_document(
+    file: UploadFile,
+    owner_uid: str,
+    *,
+    repository_id: str | None = None,
+    category: str | None = None,
+    title: str | None = None,
+) -> dict:
     original_name = Path(file.filename or "").name
     if not original_name or original_name in {".", ".."}:
         raise HTTPException(status_code=400, detail="A valid filename is required.")
@@ -52,6 +62,7 @@ async def save_uploaded_document(file: UploadFile, owner_uid: str) -> dict:
     extension = validate_document_file(original_name, content)
     stored_name = f"{uuid4().hex}{extension}"
     destination = UPLOAD_DIR / stored_name
+    UPLOAD_DIR.mkdir(parents=True, exist_ok=True)
 
     try:
         with destination.open("xb") as output:
@@ -60,17 +71,28 @@ async def save_uploaded_document(file: UploadFile, owner_uid: str) -> dict:
         await file.close()
 
     try:
-        from backend.database import save_document_record
-        save_document_record({
+        resolved_category = normalize_category(category)
+    except ValueError as error:
+        destination.unlink(missing_ok=True)
+        raise HTTPException(status_code=400, detail=str(error)) from error
+
+    try:
+        record = save_document_record({
             "stored_name": stored_name,
             "original_filename": original_name,
             "file_type": extension[1:].upper(),
             "size_bytes": len(content),
             "indexed": False,
             "owner_uid": owner_uid,
+            "repository_id": repository_id,
+            "category": resolved_category,
+            "title": (title or "").strip() or Path(original_name).stem,
+            "processing_status": "uploaded",
+            "indexing_status": "not_indexed",
         })
     except Exception:
-        pass
+        destination.unlink(missing_ok=True)
+        raise
 
     return {
         "message": "Document uploaded and validated successfully.",
@@ -80,8 +102,11 @@ async def save_uploaded_document(file: UploadFile, owner_uid: str) -> dict:
         "stored_name": stored_name,
         "file_type": extension[1:].upper(),
         "size_bytes": len(content),
+        "repository_id": record.get("repository_id"),
+        "category": record.get("category"),
+        "title": record.get("title"),
         "status": "uploaded",
-        "processing_status": "pending",
+        "processing_status": "uploaded",
         "path": str(destination),
     }
 

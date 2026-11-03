@@ -112,6 +112,24 @@
             outline: 3px solid rgba(75, 216, 186, 0.3);
             outline-offset: 2px;
         }
+        .doc-filters {
+            display: grid;
+            grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
+            gap: 0.65rem;
+            margin: 0.9rem 0;
+        }
+        .doc-filters input,
+        .doc-filters select,
+        .doc-upload-row select,
+        .doc-upload-row input[type="text"] {
+            min-width: 0;
+            min-height: 38px;
+            padding: 0.55rem 0.7rem;
+            border: 1px solid #31464a;
+            border-radius: 4px;
+            background: #0d151a;
+            color: var(--text);
+        }
         .doc-result-list {
             list-style: none;
             margin: 0;
@@ -127,6 +145,64 @@
         }
         .doc-result-list small {
             color: var(--muted);
+        }
+        .search-result-group > strong {
+            display: block;
+            overflow-wrap: anywhere;
+            color: var(--text);
+            font-size: 12px;
+        }
+        .search-result-group > small {
+            display: block;
+            margin-top: 5px;
+        }
+        .search-passage {
+            margin-top: 11px;
+            padding-top: 10px;
+            border-top: 1px solid var(--border);
+        }
+        .search-passage-meta {
+            display: block;
+            color: var(--cyan) !important;
+            font-size: 10px;
+        }
+        .search-passage-excerpt {
+            margin-top: 6px;
+            color: #d7e1de;
+            font-size: 11px;
+            line-height: 1.6;
+            overflow-wrap: anywhere;
+        }
+        .search-full-passage,
+        .search-more-passages {
+            margin-top: 7px;
+            color: var(--cyan);
+            font-size: 11px;
+        }
+        .search-full-passage summary,
+        .search-more-passages summary {
+            width: fit-content;
+            cursor: pointer;
+        }
+        .search-full-passage summary:hover,
+        .search-more-passages summary:hover {
+            color: #8cebd8;
+        }
+        .search-full-passage pre {
+            max-height: 360px;
+            margin-top: 8px;
+            padding: 11px;
+            overflow: auto;
+            border: 1px solid var(--border);
+            border-radius: 4px;
+            background: #0d151a;
+            color: #d7e1de;
+            font: 11px/1.65 "Avenir Next", Avenir, "Segoe UI", sans-serif;
+            white-space: pre-wrap;
+            overflow-wrap: anywhere;
+        }
+        .search-more-passages > .search-passage {
+            margin-left: 8px;
         }
         .document-details-dialog {
             width: min(900px, calc(100vw - 28px));
@@ -288,6 +364,7 @@
                 <a href="/" data-route="home"><span>Overview</span></a>
                 <a href="/upload" data-route="upload"><span>Upload media</span></a>
                 <a href="/documents" data-route="documents"><span>Document intelligence</span></a>
+                <a href="/knowledge" data-route="knowledge"><span>Knowledge Base</span></a>
                 <a href="/workflow" data-route="workflow"><span>Safety workflow</span></a>
                 <a href="/results" data-route="results"><span>Results</span></a>
                 <a href="/analytics" data-route="analytics"><span>Analytics</span></a>
@@ -314,10 +391,26 @@
                     </div>
                     <form id="documentUploadForm">
                         <div class="doc-upload-row">
-                            <input id="documentFileInput" type="file" accept=".pdf,.docx,.txt" required>
+                            <input id="documentFileInput" type="file" accept=".pdf,.docx,.txt" multiple required>
+                            <select id="uploadRepository" aria-label="Repository">
+                                <option value="">No repository</option>
+                            </select>
+                            <select id="uploadCategory" aria-label="Document category">
+                                <option>SOPs</option>
+                                <option>Safety Manuals</option>
+                                <option>Inspection Reports</option>
+                                <option>Audit Reports</option>
+                                <option>Policies and Guidelines</option>
+                                <option>Training Documents</option>
+                                <option selected>Other Documents</option>
+                            </select>
                             <button type="submit">Upload document</button>
                         </div>
                     </form>
+                    <div class="doc-upload-row" style="margin-top: 0.75rem">
+                        <input id="newRepositoryName" type="text" maxlength="120" placeholder="New repository name" aria-label="New repository name">
+                        <button id="createRepositoryButton" type="button" class="secondary">Create repository</button>
+                    </div>
                     <p id="documentUploadStatus" class="status-note" hidden></p>
                 </div>
 
@@ -329,12 +422,43 @@
                                 <h2>Uploaded documents</h2>
                             </div>
                         </div>
+                        <div class="doc-filters" aria-label="Document filters">
+                            <input id="documentTitleFilter" type="search" placeholder="Filter by title" aria-label="Filter by title">
+                            <select id="documentRepositoryFilter" aria-label="Filter by repository">
+                                <option value="">All repositories</option>
+                            </select>
+                            <select id="documentCategoryFilter" aria-label="Filter by category">
+                                <option value="">All categories</option>
+                                <option>SOPs</option>
+                                <option>Safety Manuals</option>
+                                <option>Inspection Reports</option>
+                                <option>Audit Reports</option>
+                                <option>Policies and Guidelines</option>
+                                <option>Training Documents</option>
+                                <option>Other Documents</option>
+                            </select>
+                            <select id="documentTypeFilter" aria-label="Filter by file type">
+                                <option value="">All file types</option>
+                                <option>PDF</option>
+                                <option>DOCX</option>
+                                <option>TXT</option>
+                            </select>
+                            <select id="documentStatusFilter" aria-label="Filter by status">
+                                <option value="">All statuses</option>
+                                <option value="uploaded">Uploaded</option>
+                                <option value="completed">Extracted</option>
+                                <option value="indexed">Indexed</option>
+                                <option value="failed">Failed</option>
+                                <option value="ocr_required">OCR required</option>
+                            </select>
+                        </div>
                         <div id="documentsTableWrap">
                             <table class="doc-table">
                                 <thead>
                                     <tr>
                                         <th>Document</th>
-                                        <th>Indexed</th>
+                                        <th>Repository / category</th>
+                                        <th>Status</th>
                                         <th>Actions</th>
                                     </tr>
                                 </thead>
@@ -353,6 +477,23 @@
                         <form id="documentSearchForm">
                             <div class="doc-search-row">
                                 <input id="documentSearchInput" type="text" placeholder="Search PPE policy content..." required>
+                                <select id="documentSearchMode" aria-label="Search mode">
+                                    <option value="semantic">Semantic</option>
+                                    <option value="keyword">Keyword</option>
+                                </select>
+                                <select id="documentSearchRepository" aria-label="Search repository">
+                                    <option value="">All repositories</option>
+                                </select>
+                                <select id="documentSearchCategory" aria-label="Search category">
+                                    <option value="">All categories</option>
+                                    <option>SOPs</option>
+                                    <option>Safety Manuals</option>
+                                    <option>Inspection Reports</option>
+                                    <option>Audit Reports</option>
+                                    <option>Policies and Guidelines</option>
+                                    <option>Training Documents</option>
+                                    <option>Other Documents</option>
+                                </select>
                                 <button type="submit">Search</button>
                             </div>
                         </form>
@@ -427,11 +568,29 @@
                 const text = extracted.text || "";
                 const status = extracted.status || (text ? "completed" : "no_text_found");
                 const meta = makeDocumentMeta([
+                    ["Title", extracted.title],
+                    ["Document category", extracted.document_type],
                     ["Extraction status", status],
                     ["Pages", extracted.page_count],
                     ["Extracted characters", extracted.character_count ?? text.length],
+                    ["Important dates", (extracted.dates || []).join(", ")],
+                    ["Safety rules found", (extracted.safety_rules || []).length],
                 ]);
                 const content = [];
+                if (extracted.safety_rules?.length) {
+                    const rulesSection = document.createElement("section");
+                    rulesSection.className = "document-page";
+                    const heading = document.createElement("h3");
+                    heading.textContent = "Safety rules and procedures";
+                    const rules = document.createElement("ul");
+                    extracted.safety_rules.forEach((rule) => {
+                        const item = document.createElement("li");
+                        item.textContent = rule;
+                        rules.append(item);
+                    });
+                    rulesSection.append(heading, rules);
+                    content.push(rulesSection);
+                }
                 if (text) {
                     const actions = document.createElement("div");
                     actions.className = "document-details-actions";
@@ -477,9 +636,13 @@
                     content.push(section);
                 } else {
                     content.push(makeDocumentEmptyState(
-                        status === "no_text_found"
-                            ? "Extraction finished, but no readable text was found."
-                            : "No extracted text is available for this document."
+                        status === "ocr_required"
+                            ? "This scanned PDF requires OCR before its text can be indexed."
+                            : status === "failed"
+                                ? extracted.error || "Document extraction failed."
+                                : status === "no_text_found"
+                                    ? "No meaningful text was extracted from this document."
+                                    : "No extracted text is available for this document."
                     ));
                 }
                 documentDetailsBody.replaceChildren(meta, ...content);
@@ -510,9 +673,9 @@
                 const chunks = Array.isArray(chunkData.chunks) ? chunkData.chunks : [];
                 const meta = makeDocumentMeta([
                     ["Index status", doc.indexed ? "Indexed" : "Not indexed"],
-                    ["Chunks generated", chunkData.total_chunks ?? chunks.length],
+                    ["Chunks generated", doc.chunk_count ?? chunkData.total_chunks ?? chunks.length],
                     ["Embedding model", stats.embedding_model || "Not available"],
-                    ["Indexing timestamp", "Not recorded"],
+                    ["Indexing timestamp", doc.indexed_at || "Not recorded"],
                 ]);
                 if (!doc.indexed) {
                     documentDetailsBody.replaceChildren(
@@ -555,13 +718,25 @@
             if (!tableBody) return;
 
             try {
-                const payload = await requestJson("/api/documents");
+                const query = new URLSearchParams();
+                const filters = [
+                    ["title", "documentTitleFilter"],
+                    ["repository_id", "documentRepositoryFilter"],
+                    ["category", "documentCategoryFilter"],
+                    ["file_type", "documentTypeFilter"],
+                    ["status", "documentStatusFilter"],
+                ];
+                filters.forEach(([parameter, id]) => {
+                    const value = document.getElementById(id)?.value?.trim();
+                    if (value) query.set(parameter, value);
+                });
+                const payload = await requestJson(`/api/documents?${query}`);
                 const documents = payload.documents || [];
 
                 if (!documents.length) {
                     const row = document.createElement("tr");
                     const cell = document.createElement("td");
-                    cell.colSpan = 3;
+                    cell.colSpan = 4;
                     cell.textContent = "No documents uploaded yet.";
                     row.append(cell);
                     tableBody.replaceChildren(row);
@@ -572,17 +747,29 @@
                     const row = document.createElement("tr");
                     const nameCell = document.createElement("td");
                     const docName = doc.original_filename || doc.filename || doc.stored_name;
-                    nameCell.textContent = docName;
-                    if (doc.original_filename && doc.stored_name && doc.original_filename !== doc.stored_name) {
-                        nameCell.title = `Stored as ${doc.stored_name}`;
-                    }
+                    const title = document.createElement("strong");
+                    title.textContent = doc.title || docName;
+                    const filename = document.createElement("small");
+                    filename.textContent = docName;
+                    nameCell.append(title, document.createElement("br"), filename);
 
-                    const indexedCell = document.createElement("td");
-                    indexedCell.textContent = doc.indexed ? "Yes" : "No";
+                    const repositoryCell = document.createElement("td");
+                    repositoryCell.textContent = [doc.repository || "No repository", doc.category || "Other Documents"].join(" · ");
+
+                    const statusCell = document.createElement("td");
+                    statusCell.textContent = doc.indexed ? `Indexed · ${doc.chunk_count || 0} chunks` : (doc.status || "Uploaded");
 
                     const actionsCell = document.createElement("td");
                     const actions = document.createElement("div");
                     actions.className = "doc-actions";
+
+                    const downloadBtn = document.createElement("button");
+                    downloadBtn.type = "button";
+                    downloadBtn.dataset.action = "download";
+                    downloadBtn.dataset.name = doc.stored_name;
+                    downloadBtn.textContent = "Download";
+                    downloadBtn.className = "secondary";
+                    actions.append(downloadBtn);
 
                     const extractBtn = document.createElement("button");
                     extractBtn.type = "button";
@@ -615,8 +802,16 @@
                     viewIndexBtn.className = "secondary";
                     actions.append(viewIndexBtn);
 
+                    const deleteBtn = document.createElement("button");
+                    deleteBtn.type = "button";
+                    deleteBtn.dataset.action = "delete";
+                    deleteBtn.dataset.name = doc.stored_name;
+                    deleteBtn.textContent = "Delete";
+                    deleteBtn.className = "secondary";
+                    actions.append(deleteBtn);
+
                     actionsCell.append(actions);
-                    row.append(nameCell, indexedCell, actionsCell);
+                    row.append(nameCell, repositoryCell, statusCell, actionsCell);
                     return row;
                 });
                 tableBody.replaceChildren(...rows);
@@ -641,28 +836,50 @@
                             return;
                         }
 
+                        if (action === "delete" && !window.confirm(`Delete ${storedName} and its indexed chunks?`)) return;
+
                         allButtons.forEach((b) => { b.disabled = true; });
-                        button.textContent = action === "extract" ? "Extracting..." : "Indexing...";
+                        button.textContent = action === "extract" ? "Extracting..." : action === "delete" ? "Deleting..." : action === "download" ? "Downloading..." : "Indexing...";
 
                         try {
                             if (status) {
                                 status.hidden = false;
-                                status.textContent = `${action === "extract" ? "Extracting" : "Indexing"} ${storedName}... Please wait.`;
+                                status.textContent = `${action === "extract" ? "Extracting" : action === "delete" ? "Deleting" : action === "download" ? "Downloading" : "Indexing"} ${storedName}... Please wait.`;
                                 status.classList.remove("error");
                             }
 
                             let endpoint = `/api/documents/${encodeURIComponent(storedName)}/index`;
+                            let options = { method: "POST" };
                             if (action === "extract") {
                                 endpoint = `/api/documents/${encodeURIComponent(storedName)}/extract`;
                             } else if (action === "reindex") {
                                 endpoint = `/api/documents/${encodeURIComponent(storedName)}/index?reindex=true`;
+                            } else if (action === "delete") {
+                                endpoint = `/api/documents/${encodeURIComponent(storedName)}`;
+                                options = { method: "DELETE" };
+                            } else if (action === "download") {
+                                const response = await VigilantAuth.authorizedFetch(`/api/documents/${encodeURIComponent(storedName)}/download`);
+                                if (!response.ok) throw new Error("Document download failed.");
+                                const objectUrl = URL.createObjectURL(await response.blob());
+                                const link = document.createElement("a");
+                                link.href = objectUrl;
+                                link.download = documents.find((item) => item.stored_name === storedName)?.original_filename || storedName;
+                                link.click();
+                                window.setTimeout(() => URL.revokeObjectURL(objectUrl), 1000);
+                                if (status) {
+                                    status.textContent = `Downloaded ${link.download}.`;
+                                    status.classList.remove("error");
+                                }
+                                return;
                             }
 
-                            const result = await requestJson(endpoint, { method: "POST" });
+                            const result = await requestJson(endpoint, options);
                             if (status) {
                                 status.hidden = false;
-                                status.textContent = `${action === "extract" ? "Extraction" : "Indexing"} complete: ${result.message || "Success"}`;
-                                status.classList.remove("error");
+                                    status.textContent = action === "extract"
+                                        ? `${result.processing_status}: ${result.message}`
+                                        : `${action === "delete" ? "Deletion" : "Indexing"} complete: ${result.message || "Success"}`;
+                                    status.classList.toggle("error", action === "extract" && result.processing_status !== "completed");
                             }
                             await renderDocumentList();
                         } catch (error) {
@@ -680,7 +897,7 @@
             } catch (error) {
                 const row = document.createElement("tr");
                 const cell = document.createElement("td");
-                cell.colSpan = 3;
+                cell.colSpan = 4;
                 cell.textContent = "Unable to load documents.";
                 row.append(cell);
                 tableBody.replaceChildren(row);
@@ -698,38 +915,52 @@
             const input = document.getElementById("documentFileInput");
             const status = document.getElementById("documentUploadStatus");
             const submitBtn = form.querySelector("button[type='submit']");
-            if (!input.files || !input.files[0]) {
+            const files = Array.from(input.files || []);
+            if (!files.length) {
                 if (status) {
                     status.hidden = false;
-                    status.textContent = "Choose a PDF, DOCX, or TXT file to upload.";
+                    status.textContent = "Choose one or more PDF, DOCX, or TXT files to upload.";
                     status.classList.add("error");
                 }
                 return;
             }
 
-            const file = input.files[0];
             const formData = new FormData();
-            formData.append("file", file);
+            files.forEach((file) => formData.append(files.length === 1 ? "file" : "files", file));
+            const repositoryId = document.getElementById("uploadRepository")?.value;
+            const category = document.getElementById("uploadCategory")?.value;
+            if (repositoryId) formData.append("repository_id", repositoryId);
+            if (category) formData.append("category", category);
 
             if (submitBtn) submitBtn.disabled = true;
             try {
                 if (status) {
                     status.hidden = false;
-                    status.textContent = `Uploading ${file.name}...`;
+                    status.textContent = `Uploading ${files.length} document${files.length === 1 ? "" : "s"}...`;
                     status.classList.remove("error");
                 }
-                const response = await requestJson("/api/documents/upload", {
+                const payload = await requestJson("/api/documents/upload", {
                     method: "POST",
                     body: formData,
                 });
-                const storedName = response.stored_name;
-                const displayName = response.filename || file.name;
-                if (status) {
-                    status.textContent = `Uploaded ${displayName}. Extracting text...`;
+                const documents = payload.documents || [payload];
+                const extractionFailures = [];
+                for (const uploaded of documents) {
+                    if (!uploaded.stored_name) continue;
+                    try {
+                        const extraction = await requestJson(`/api/documents/${encodeURIComponent(uploaded.stored_name)}/extract`, { method: "POST" });
+                        if (extraction.processing_status !== "completed") {
+                            extractionFailures.push(`${uploaded.filename || uploaded.stored_name}: ${extraction.message}`);
+                        }
+                    } catch (error) {
+                        extractionFailures.push(`${uploaded.filename || uploaded.stored_name}: ${error.message}`);
+                    }
                 }
-                await requestJson(`/api/documents/${encodeURIComponent(storedName)}/extract`, { method: "POST" });
                 if (status) {
-                    status.textContent = `Extraction complete: ${displayName} is ready to index.`;
+                    const uploadedCount = payload.uploaded_count ?? documents.length;
+                    const failedCount = (payload.failed_count || 0) + extractionFailures.length;
+                    status.textContent = `${uploadedCount} uploaded; ${extractionFailures.length ? "extraction errors: " + extractionFailures.join("; ") : "extraction complete"}${payload.failed_count ? `; ${payload.failed_count} upload errors` : ""}.`;
+                    if (failedCount) status.classList.add("error");
                 }
                 await renderDocumentList();
                 form.reset();
@@ -764,7 +995,13 @@
                 const payload = await requestJson("/api/knowledge/search", {
                     method: "POST",
                     headers: { "Content-Type": "application/json" },
-                    body: JSON.stringify({ query, top_k: 5 })
+                    body: JSON.stringify({
+                        query,
+                        top_k: 5,
+                        mode: document.getElementById("documentSearchMode")?.value || "semantic",
+                        repository_id: document.getElementById("documentSearchRepository")?.value || null,
+                        category: document.getElementById("documentSearchCategory")?.value || null,
+                    })
                 });
 
                 const results = payload.results || [];
@@ -775,26 +1012,136 @@
                     return;
                 }
 
-                const items = results.map((result) => {
-                    const item = document.createElement("li");
-                    const filename = document.createElement("strong");
-                    filename.textContent = result.original_filename || result.filename || result.stored_name || "Document";
+                const groups = new Map();
+                results
+                    .slice()
+                    .sort((first, second) => Number(second.similarity || 0) - Number(first.similarity || 0))
+                    .forEach((result) => {
+                        const documentKey = result.stored_name || result.original_filename || result.filename || "Document";
+                        if (!groups.has(documentKey)) groups.set(documentKey, []);
+                        groups.get(documentKey).push(result);
+                    });
+
+                function makePassage(result, index) {
+                    const passage = document.createElement("div");
+                    passage.className = "search-passage";
                     const metadata = document.createElement("small");
-                    const pageText = result.page !== null && result.page !== undefined ? `Page ${result.page}` : "Page n/a";
-                    metadata.textContent = `${pageText} · similarity ${result.similarity}`;
+                    metadata.className = "search-passage-meta";
+                    const chunkNumber = Number(result.chunk_index);
+                    const location = result.page !== null && result.page !== undefined
+                        ? `Page ${result.page}`
+                        : Number.isFinite(chunkNumber) ? `Chunk ${chunkNumber + 1}` : `Passage ${index + 1}`;
+                    const hasSimilarity = result.similarity !== null && result.similarity !== undefined
+                        && Number.isFinite(Number(result.similarity));
+                    const score = hasSimilarity ? Number(result.similarity).toFixed(3) : "n/a";
+                    metadata.textContent = [
+                        result.repository,
+                        result.category,
+                        result.section_heading,
+                        location,
+                        `similarity ${score}`,
+                    ].filter(Boolean).join(" · ");
+
+                    const text = typeof result.text === "string" ? result.text : "";
                     const excerpt = document.createElement("p");
-                    const text = result.text || "";
+                    excerpt.className = "search-passage-excerpt";
                     excerpt.textContent = `${text.slice(0, 240)}${text.length > 240 ? "…" : ""}`;
-                    item.append(filename, document.createElement("br"), metadata, excerpt);
-                    return item;
+                    passage.append(metadata, excerpt);
+
+                    if (text) {
+                        const fullPassage = document.createElement("details");
+                        fullPassage.className = "search-full-passage";
+                        const summary = document.createElement("summary");
+                        summary.textContent = "View Full Passage";
+                        const fullText = document.createElement("pre");
+                        fullText.textContent = text;
+                        fullPassage.append(summary, fullText);
+                        passage.append(fullPassage);
+                    }
+                    return passage;
+                }
+
+                const cards = Array.from(groups.entries(), ([documentKey, passages]) => {
+                    const card = document.createElement("li");
+                    card.className = "search-result-group";
+                    const filename = document.createElement("strong");
+                    filename.textContent = passages[0].original_filename || passages[0].filename || documentKey;
+                    const count = document.createElement("small");
+                    count.textContent = passages.length === 1 ? "1 matching passage" : `${passages.length} matching passages`;
+                    card.append(filename, count, makePassage(passages[0], 0));
+
+                    if (passages.length > 1) {
+                        const more = document.createElement("details");
+                        more.className = "search-more-passages";
+                        const summary = document.createElement("summary");
+                        summary.textContent = `More passages (${passages.length - 1})`;
+                        more.append(summary, ...passages.slice(1).map((result, index) => makePassage(result, index + 1)));
+                        card.append(more);
+                    }
+                    return card;
                 });
-                resultsEl.replaceChildren(...items);
+                resultsEl.replaceChildren(...cards);
             } catch (error) {
                 const item = document.createElement("li");
                 item.textContent = error.message;
                 resultsEl.replaceChildren(item);
             } finally {
                 if (searchBtn) searchBtn.disabled = false;
+            }
+        }
+
+        async function loadRepositories() {
+            const payload = await requestJson("/api/repositories");
+            const repositories = payload.repositories || [];
+            const controls = [
+                ["uploadRepository", "No repository"],
+                ["documentRepositoryFilter", "All repositories"],
+                ["documentSearchRepository", "All repositories"],
+            ];
+            controls.forEach(([id, label]) => {
+                const select = document.getElementById(id);
+                if (!select) return;
+                const selected = select.value;
+                const options = [new Option(label, "")];
+                repositories.forEach((repository) => {
+                    options.push(new Option(`${repository.name} (${repository.document_count})`, repository.repository_id));
+                });
+                select.replaceChildren(...options);
+                select.value = selected;
+            });
+        }
+
+        async function createRepository() {
+            const input = document.getElementById("newRepositoryName");
+            const status = document.getElementById("documentUploadStatus");
+            const name = input?.value.trim();
+            if (!name) {
+                if (status) {
+                    status.hidden = false;
+                    status.textContent = "Enter a repository name.";
+                    status.classList.add("error");
+                }
+                return;
+            }
+            try {
+                await requestJson("/api/repositories", {
+                    method: "POST",
+                    headers: { "Content-Type": "application/json" },
+                    body: JSON.stringify({ name }),
+                });
+                input.value = "";
+                await loadRepositories();
+                if (status) {
+                    status.hidden = false;
+                    status.textContent = `Repository "${name}" created.`;
+                    status.classList.remove("error");
+                }
+            } catch (error) {
+                if (status) {
+                    status.hidden = false;
+                    status.textContent = error.message;
+                    status.classList.add("error");
+                }
             }
         }
 
@@ -805,6 +1152,16 @@
             const searchForm = document.getElementById("documentSearchForm");
             if (uploadForm) uploadForm.addEventListener("submit", handleUpload);
             if (searchForm) searchForm.addEventListener("submit", handleSearch);
+            document.getElementById("createRepositoryButton")?.addEventListener("click", createRepository);
+            ["documentRepositoryFilter", "documentCategoryFilter", "documentTypeFilter", "documentStatusFilter"].forEach((id) => {
+                document.getElementById(id)?.addEventListener("change", renderDocumentList);
+            });
+            let titleFilterTimer;
+            document.getElementById("documentTitleFilter")?.addEventListener("input", () => {
+                window.clearTimeout(titleFilterTimer);
+                titleFilterTimer = window.setTimeout(renderDocumentList, 250);
+            });
+            await loadRepositories();
             await renderDocumentList();
             await refreshSystemStatus();
         });

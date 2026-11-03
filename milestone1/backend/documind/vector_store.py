@@ -53,15 +53,43 @@ def add_chunks(chunk_ids: list[str], texts: list[str], embeddings: list[list[flo
     return len(chunk_ids)
 
 
-def _owner_filter(doc_id: str | None, owner_uid: str | None) -> dict | None:
+def _metadata_filter(
+    *,
+    doc_id: str | None = None,
+    owner_uid: str | None = None,
+    repository_id: str | None = None,
+    category: str | None = None,
+) -> dict | None:
     clauses = []
     if doc_id is not None:
         clauses.append({"doc_id": doc_id})
     if owner_uid is not None:
         clauses.append({"owner_uid": owner_uid})
+    if repository_id:
+        clauses.append({"repository_id": repository_id})
+    if category:
+        clauses.append({"category": category})
     if not clauses:
         return None
     return clauses[0] if len(clauses) == 1 else {"$and": clauses}
+
+
+def _owner_filter(doc_id: str | None, owner_uid: str | None) -> dict | None:
+    return _metadata_filter(doc_id=doc_id, owner_uid=owner_uid)
+
+
+def get_document_chunk_ids(doc_id: str, owner_uid: str | None = None) -> list[str]:
+    col = _ensure_ready()
+    results = col.get(where=_owner_filter(doc_id, owner_uid), include=[])
+    return list(results.get("ids", []))
+
+
+def remove_ids(chunk_ids: list[str]) -> int:
+    if not chunk_ids:
+        return 0
+    col = _ensure_ready()
+    col.delete(ids=chunk_ids)
+    return len(chunk_ids)
 
 
 def migrate_legacy_chunks(admin_uid: str) -> int:
@@ -122,16 +150,30 @@ def is_document_indexed(doc_id: str, owner_uid: str | None = None) -> bool:
         return False
 
 
+def _count(where: dict | None) -> int:
+    col = _ensure_ready()
+    try:
+        return col.count(where=where) if where else col.count()
+    except TypeError:
+        results = col.get(where=where, include=[]) if where else col.get(include=[])
+        return len(results.get("ids", []))
+
+
 def search(
-    query_embedding: list[float], top_k: int = 5, owner_uid: str | None = None
+    query_embedding: list[float],
+    top_k: int = 5,
+    owner_uid: str | None = None,
+    repository_id: str | None = None,
+    category: str | None = None,
+    min_similarity: float = 0.28,
 ) -> list[dict[str, Any]]:
     col = _ensure_ready()
-    where = _owner_filter(None, owner_uid)
-    total = col.count(where=where) if where else col.count()
+    where = _metadata_filter(owner_uid=owner_uid, repository_id=repository_id, category=category)
+    total = _count(where)
     if total == 0:
         return []
 
-    effective_k = min(top_k, total)
+    effective_k = min(max(top_k, 1), total)
     query_options = {
         "query_embeddings": [query_embedding],
         "n_results": effective_k,
@@ -154,6 +196,8 @@ def search(
         text = docs[i] if i < len(docs) else ""
         distance = distances[i] if i < len(distances) else 1.0
         similarity = round(max(0.0, 1.0 - distance), 4)
+        if similarity < min_similarity:
+            continue
         hits.append({
             "chunk_id": chunk_id,
             "text": text,
@@ -166,8 +210,7 @@ def search(
 
 def total_chunks(owner_uid: str | None = None) -> int:
     try:
-        col = _ensure_ready()
-        return col.count(where={"owner_uid": owner_uid}) if owner_uid else col.count()
+        return _count({"owner_uid": owner_uid} if owner_uid else None)
     except Exception:
         return 0
 

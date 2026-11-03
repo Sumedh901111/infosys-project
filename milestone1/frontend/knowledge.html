@@ -1,0 +1,247 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>VigilantAI | Knowledge Base</title>
+    <link rel="stylesheet" href="/style.css?v=20261018-2">
+    <script src="/auth.js?v=20261102-1" defer></script>
+    <script src="/app.js?v=20261102-1" defer></script>
+    <style>
+        .knowledge-layout { display: grid; gap: 1.25rem; }
+        .document-panel { padding: 1.25rem; border: 1px solid var(--border); border-radius: 6px; background: var(--panel); box-shadow: 0 12px 30px rgba(0, 0, 0, 0.16); }
+        .knowledge-toolbar { display: flex; flex-wrap: wrap; align-items: end; gap: 0.75rem; }
+        .knowledge-toolbar label { display: grid; gap: 0.35rem; min-width: 150px; color: var(--muted); font-size: 11px; }
+        .knowledge-toolbar input, .knowledge-toolbar select {
+            min-height: 40px; min-width: 0; padding: 0.6rem 0.75rem;
+            border: 1px solid #31464a; border-radius: 4px; background: #0d151a; color: var(--text);
+        }
+        .knowledge-toolbar .query-control { flex: 1 1 320px; }
+        .knowledge-actions { display: flex; flex-wrap: wrap; gap: 0.6rem; }
+        .knowledge-actions button, .knowledge-toolbar button {
+            min-height: 40px; padding: 0.55rem 0.8rem; border: 1px solid var(--cyan);
+            border-radius: 4px; background: var(--cyan); color: #071512; font-weight: 750; cursor: pointer;
+        }
+        .knowledge-actions .secondary { border-color: #45565b; background: #17242a; color: var(--text); }
+        .knowledge-actions button:disabled, .knowledge-toolbar button:disabled { opacity: 0.55; cursor: wait; }
+        .knowledge-stats { display: flex; flex-wrap: wrap; gap: 1.5rem; padding: 0.9rem 0; border-top: 1px solid var(--border); border-bottom: 1px solid var(--border); }
+        .knowledge-stats div { display: grid; gap: 0.25rem; }
+        .knowledge-stats span { color: var(--muted); font-size: 10px; text-transform: uppercase; }
+        .knowledge-stats strong { color: var(--text); font-size: 14px; }
+        .knowledge-results { display: grid; gap: 0.75rem; margin: 0; padding: 0; list-style: none; }
+        .knowledge-result { padding: 1rem; border: 1px solid var(--border); border-radius: 4px; background: #0d151a; }
+        .knowledge-result h3 { overflow-wrap: anywhere; color: var(--text); font-size: 14px; }
+        .knowledge-result small { display: block; margin-top: 0.35rem; color: var(--cyan); font-size: 10px; overflow-wrap: anywhere; }
+        .knowledge-result p { margin-top: 0.75rem; color: #d7e1de; font-size: 12px; line-height: 1.65; overflow-wrap: anywhere; white-space: pre-wrap; }
+        .knowledge-result details { margin-top: 0.65rem; color: var(--cyan); font-size: 11px; }
+        .knowledge-result summary { width: fit-content; cursor: pointer; }
+        .knowledge-notice { min-height: 1.2rem; color: var(--muted); font-size: 11px; }
+        .knowledge-notice.error { color: #ff9a89; }
+        @media (max-width: 620px) { .knowledge-panel { padding: 1rem; } .knowledge-toolbar label { flex: 1 1 100%; } }
+    </style>
+</head>
+<body data-page="knowledge">
+    <div class="app-shell">
+        <aside class="side-rail">
+            <a class="brand" href="/" aria-label="VigilantAI overview">
+                <span class="brand-mark">V</span>
+                <span class="brand-copy"><strong>VigilantAI</strong><small>WORKPLACE SAFETY</small></span>
+            </a>
+            <nav class="primary-nav" aria-label="Main navigation">
+                <a href="/" data-route="home"><span>Overview</span></a>
+                <a href="/upload" data-route="upload"><span>Upload media</span></a>
+                <a href="/documents" data-route="documents"><span>Document intelligence</span></a>
+                <a href="/knowledge" data-route="knowledge"><span>Knowledge Base</span></a>
+                <a href="/workflow" data-route="workflow"><span>Safety workflow</span></a>
+                <a href="/results" data-route="results"><span>Results</span></a>
+                <a href="/analytics" data-route="analytics"><span>Analytics</span></a>
+            </nav>
+            <div class="rail-footer"><span class="status-dot"></span><span id="railStatus">Checking system</span></div>
+        </aside>
+        <main class="page-main">
+            <header class="page-head home-head">
+                <div>
+                    <p class="kicker">WORKSPACE / KNOWLEDGE</p>
+                    <h1>Knowledge Base</h1>
+                    <p class="page-summary">Search extracted document passages and inspect their source locations.</p>
+                </div>
+                <div class="system-pill" id="systemStatus" data-state="checking">Checking model status</div>
+            </header>
+            <section class="knowledge-layout">
+                <div class="document-panel knowledge-panel">
+                    <form id="knowledgeSearchForm" class="knowledge-toolbar">
+                        <label class="query-control">Search documents
+                            <input id="knowledgeQuery" type="search" maxlength="2000" required placeholder="Describe a safety procedure or policy">
+                        </label>
+                        <label>Mode
+                            <select id="knowledgeMode"><option value="semantic">Semantic</option><option value="keyword">Keyword</option></select>
+                        </label>
+                        <label>Repository
+                            <select id="knowledgeRepository"><option value="">All repositories</option></select>
+                        </label>
+                        <label>Category
+                            <select id="knowledgeCategory">
+                                <option value="">All categories</option><option>SOPs</option><option>Safety Manuals</option>
+                                <option>Inspection Reports</option><option>Audit Reports</option><option>Policies and Guidelines</option>
+                                <option>Training Documents</option><option>Other Documents</option>
+                            </select>
+                        </label>
+                        <button type="submit">Search</button>
+                    </form>
+                    <p id="knowledgeNotice" class="knowledge-notice" role="status" aria-live="polite"></p>
+                    <ul id="knowledgeResults" class="knowledge-results"></ul>
+                </div>
+                <div class="document-panel knowledge-panel">
+                    <div class="section-heading">
+                        <div><p class="kicker">INDEX HEALTH</p><h2>Searchable collection</h2></div>
+                        <div class="knowledge-actions">
+                            <button id="indexNewDocuments" type="button" class="secondary">Index new documents</button>
+                            <button id="rebuildKnowledgeIndex" type="button">Rebuild index</button>
+                        </div>
+                    </div>
+                    <div id="knowledgeStats" class="knowledge-stats" aria-live="polite"></div>
+                </div>
+            </section>
+        </main>
+    </div>
+    <script>
+        const knowledgeNotice = document.getElementById("knowledgeNotice");
+        const knowledgeResults = document.getElementById("knowledgeResults");
+
+        function setKnowledgeNotice(message, isError = false) {
+            knowledgeNotice.textContent = message;
+            knowledgeNotice.classList.toggle("error", isError);
+        }
+
+        async function loadKnowledgeRepositories() {
+            const response = await requestJson("/api/repositories");
+            const select = document.getElementById("knowledgeRepository");
+            const selected = select.value;
+            const options = [new Option("All repositories", "")];
+            (response.repositories || []).forEach((repository) => {
+                options.push(new Option(`${repository.name} (${repository.document_count})`, repository.repository_id));
+            });
+            select.replaceChildren(...options);
+            select.value = selected;
+        }
+
+        async function loadKnowledgeStats() {
+            const stats = await requestJson("/api/knowledge/stats");
+            const grid = document.getElementById("knowledgeStats");
+            const fields = [
+                ["Documents", stats.total_documents],
+                ["Indexed documents", stats.indexed_documents],
+                ["Indexed chunks", stats.total_chunks],
+                ["Embedding model", stats.embedding_model],
+                ["Vector store", stats.vector_db_status],
+            ];
+            grid.replaceChildren(...fields.map(([label, value]) => {
+                const item = document.createElement("div");
+                const name = document.createElement("span");
+                const content = document.createElement("strong");
+                name.textContent = label;
+                content.textContent = value ?? "Unavailable";
+                item.append(name, content);
+                return item;
+            }));
+        }
+
+        async function searchKnowledge(event) {
+            event.preventDefault();
+            const submit = event.currentTarget.querySelector("button[type='submit']");
+            const query = document.getElementById("knowledgeQuery").value.trim();
+            if (!query) return;
+            submit.disabled = true;
+            knowledgeResults.replaceChildren();
+            setKnowledgeNotice("Searching documents...");
+            try {
+                const response = await requestJson("/api/knowledge/search", {
+                    method: "POST",
+                    headers: { "Content-Type": "application/json" },
+                    body: JSON.stringify({
+                        query,
+                        top_k: 10,
+                        mode: document.getElementById("knowledgeMode").value,
+                        repository_id: document.getElementById("knowledgeRepository").value || null,
+                        category: document.getElementById("knowledgeCategory").value || null,
+                    }),
+                });
+                const results = response.results || [];
+                if (!results.length) {
+                    setKnowledgeNotice("No relevant passages found.");
+                    return;
+                }
+                const cards = results.map((result) => {
+                    const card = document.createElement("li");
+                    card.className = "knowledge-result";
+                    const title = document.createElement("h3");
+                    title.textContent = result.original_filename || result.filename || "Document";
+                    const reference = document.createElement("small");
+                    const location = result.page ? `Page ${result.page}` : `Chunk ${(Number(result.chunk_index) || 0) + 1}`;
+                    const hasSimilarity = result.similarity !== null && result.similarity !== undefined
+                        && Number.isFinite(Number(result.similarity));
+                    const score = hasSimilarity ? Number(result.similarity).toFixed(3) : "n/a";
+                    reference.textContent = [result.repository, result.category, result.section_heading, location, `Similarity ${score}`].filter(Boolean).join(" · ");
+                    const preview = document.createElement("p");
+                    const text = result.text || result.snippet || "";
+                    preview.textContent = text.length > 420 ? `${text.slice(0, 420)}…` : text;
+                    card.append(title, reference, preview);
+                    if (text.length > 420) {
+                        const details = document.createElement("details");
+                        const summary = document.createElement("summary");
+                        const fullText = document.createElement("p");
+                        summary.textContent = "Read full passage";
+                        fullText.textContent = text;
+                        details.append(summary, fullText);
+                        card.append(details);
+                    }
+                    return card;
+                });
+                knowledgeResults.replaceChildren(...cards);
+                setKnowledgeNotice(`${results.length} relevant passage${results.length === 1 ? "" : "s"} returned.`);
+            } catch (error) {
+                setKnowledgeNotice(error.message, true);
+            } finally {
+                submit.disabled = false;
+            }
+        }
+
+        async function runIndexAction(endpoint, body, button, label) {
+            button.disabled = true;
+            setKnowledgeNotice(`${label} in progress...`);
+            try {
+                const result = await requestJson(endpoint, {
+                    method: "POST",
+                    headers: { "Content-Type": "application/json" },
+                    ...(body ? { body: JSON.stringify(body) } : {}),
+                });
+                await loadKnowledgeStats();
+                setKnowledgeNotice(`${label} complete: ${result.indexed_count || 0} indexed, ${result.failed_count || 0} failed.`);
+            } catch (error) {
+                setKnowledgeNotice(error.message, true);
+            } finally {
+                button.disabled = false;
+            }
+        }
+
+        document.addEventListener("DOMContentLoaded", async () => {
+            await VigilantAuth.ready();
+            if (!await VigilantAuth.requireAuth()) return;
+            document.getElementById("knowledgeSearchForm").addEventListener("submit", searchKnowledge);
+            document.getElementById("indexNewDocuments").addEventListener("click", (event) => {
+                runIndexAction("/api/documents/index-all", null, event.currentTarget, "Indexing new documents");
+            });
+            document.getElementById("rebuildKnowledgeIndex").addEventListener("click", (event) => {
+                if (!window.confirm("Rebuild the searchable index for all documents in your workspace? Existing chunks will be replaced after new embeddings are created.")) return;
+                runIndexAction("/api/knowledge/rebuild", { confirmed: true }, event.currentTarget, "Rebuilding index");
+            });
+            try {
+                await Promise.all([loadKnowledgeRepositories(), loadKnowledgeStats()]);
+            } catch (error) {
+                setKnowledgeNotice(error.message, true);
+            }
+            await refreshSystemStatus();
+        });
+    </script>
+</body>
+</html>
