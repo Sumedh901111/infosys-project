@@ -3,38 +3,17 @@
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <meta name="theme-color" content="#0a1116">
-    <title>Analysis Results | VigilantAI</title>
+    <meta name="theme-color" content="#f3f6fa">
+    <title>Reports | VigilantAI</title>
     <link rel="stylesheet" href="/style.css?v=20261018-2">
-    <script src="/auth.js?v=20261102-1" defer></script>
-    <script src="/app.js?v=20261102-1" defer></script>
+    <link rel="stylesheet" href="/enterprise.css?v=20261103-1">
 </head>
-<body data-page="results">
-    <div class="app-shell">
-        <aside class="side-rail">
-            <a class="brand" href="/" aria-label="VigilantAI overview"><span class="brand-mark">V</span><span class="brand-copy"><strong>VigilantAI</strong><small>WORKPLACE SAFETY</small></span></a>
-            <nav class="primary-nav" aria-label="Main navigation">
-                <a href="/" data-route="home"><span>Overview</span></a><a href="/upload" data-route="upload"><span>Upload media</span></a><a href="/documents" data-route="documents"><span>Document intelligence</span></a><a href="/workflow" data-route="workflow"><span>Safety workflow</span></a><a href="/results" data-route="results"><span>Results</span></a><a href="/analytics" data-route="analytics"><span>Analytics</span></a>
-            </nav>
-            <div class="rail-footer"><span class="status-dot"></span><span id="railStatus">Checking system</span></div>
-        </aside>
-        <main class="page-main">
-            <header class="page-head"><div><p class="kicker">ANALYSIS HISTORY</p><h1>Results</h1><p class="page-summary">Review saved analysis attempts and their actual processing status.</p></div><div class="system-pill" id="systemStatus" data-state="checking">Checking model status</div></header>
-            <section class="panel results-panel">
-                <div class="filter-row">
-                    <label>Status<select id="filterStatus"><option value="">All statuses</option><option value="completed">Completed</option><option value="failed">Failed</option><option value="processing">Processing</option></select></label>
-                    <label>Media<select id="filterMedia"><option value="">All media</option><option value="image">Images</option><option value="video">Videos</option></select></label>
-                    <label>Violations<select id="filterViolations"><option value="">Any</option><option value="true">With violations</option><option value="false">No violations</option></select></label>
-                    <label>From<input type="date" id="filterFrom"></label>
-                    <label>To<input type="date" id="filterTo"></label>
-                    <button type="button" class="button button-muted" id="refreshResults">Refresh</button>
-                </div>
-                <div id="resultsNotice" class="notice error" role="alert" hidden></div>
-                <div class="table-wrap"><table><thead><tr><th>Media</th><th>Type</th><th>Submitted</th><th>Status</th><th>Detection details</th><th>Annotated image</th><th>Report</th><th>Actions</th></tr></thead><tbody id="resultsTable"></tbody></table></div>
-                <div id="resultsEmpty" class="empty-state" hidden><span class="empty-mark">—</span><h2>No analysis records</h2><p>No records match these filters. Upload media to begin; detections will appear only after a compatible PPE model is configured.</p><a class="button button-primary" href="/upload">Analyze media</a></div>
-            </section>
-            <footer class="page-footer">Failed or unavailable analyses are shown as failures and excluded from analytics.</footer>
-        </main>
-    </div>
+<body class="login-page">
+    <main class="login-card" aria-labelledby="redirectTitle">
+        <h1 id="redirectTitle" class="login-heading">Analysis records are now in Reports</h1>
+        <p class="login-subheading">Opening the unified report library.</p>
+        <a class="button button-primary" href="/reports.html">Open Reports</a>
+    </main>
+    <script>window.location.replace("/reports.html");</script>
 </body>
 </html>

@@ -5,6 +5,7 @@
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>VigilantAI | Document Intelligence</title>
     <link rel="stylesheet" href="/style.css?v=20261018-2">
+    <link rel="stylesheet" href="/enterprise.css?v=20261103-1">
     <script src="/auth.js?v=20261102-1" defer></script>
     <script src="/app.js?v=20261102-1" defer></script>
     <style>
@@ -32,7 +33,7 @@
         }
         .doc-grid {
             display: grid;
-            grid-template-columns: 1.5fr 1fr;
+            grid-template-columns: minmax(0, 1fr);
             gap: 1rem;
         }
         .doc-table {
@@ -360,28 +361,20 @@
                 <span class="brand-mark">V</span>
                 <span class="brand-copy"><strong>VigilantAI</strong><small>WORKPLACE SAFETY</small></span>
             </a>
-            <nav class="primary-nav" aria-label="Main navigation">
-                <a href="/" data-route="home"><span>Overview</span></a>
-                <a href="/upload" data-route="upload"><span>Upload media</span></a>
-                <a href="/documents" data-route="documents"><span>Document intelligence</span></a>
-                <a href="/knowledge" data-route="knowledge"><span>Knowledge Base</span></a>
-                <a href="/workflow" data-route="workflow"><span>Safety workflow</span></a>
-                <a href="/results" data-route="results"><span>Results</span></a>
-                <a href="/analytics" data-route="analytics"><span>Analytics</span></a>
-            </nav>
+            <nav class="primary-nav" aria-label="Main navigation"></nav>
             <div class="rail-footer"><span class="status-dot"></span><span id="railStatus">Checking system</span></div>
         </aside>
         <main class="page-main">
             <header class="page-head home-head">
                 <div>
                     <p class="kicker">WORKSPACE / DOCUMENTS</p>
-                    <h1>Document intelligence workflow</h1>
-                    <p class="page-summary">Upload policy documents, extract the text, create searchable chunks, and run semantic retrieval against the stored knowledge base.</p>
+                    <h1>Document Intelligence</h1>
+                    <p class="page-summary">Upload and organize documents, review extracted text, and manage their indexing status.</p>
                 </div>
                 <div class="system-pill" id="systemStatus" data-state="checking">Checking model status</div>
             </header>
 
-            <section class="document-layout">
+            <section id="document-intelligence" class="document-layout">
                 <div class="document-panel">
                     <div class="section-heading">
                         <div>
@@ -452,54 +445,35 @@
                                 <option value="ocr_required">OCR required</option>
                             </select>
                         </div>
-                        <div id="documentsTableWrap">
+                        <div id="documentsTableWrap" class="table-wrap">
                             <table class="doc-table">
                                 <thead>
                                     <tr>
-                                        <th>Document</th>
-                                        <th>Repository / category</th>
-                                        <th>Status</th>
+                                        <th>Filename</th>
+                                        <th>Category</th>
+                                        <th>Repository</th>
+                                        <th>Uploaded</th>
+                                        <th>Extraction</th>
+                                        <th>Indexing</th>
                                         <th>Actions</th>
                                     </tr>
                                 </thead>
-                                <tbody id="documentsTableBody"></tbody>
+                                <tbody id="documentsTableBody"><tr><td colspan="7">Loading documents...</td></tr></tbody>
                             </table>
                         </div>
                     </div>
 
-                    <div class="document-panel">
-                        <div class="section-heading">
-                            <div>
-                                <p class="kicker">SEARCH</p>
-                                <h2>Semantic retrieval</h2>
-                            </div>
-                        </div>
-                        <form id="documentSearchForm">
-                            <div class="doc-search-row">
-                                <input id="documentSearchInput" type="text" placeholder="Search PPE policy content..." required>
-                                <select id="documentSearchMode" aria-label="Search mode">
-                                    <option value="semantic">Semantic</option>
-                                    <option value="keyword">Keyword</option>
-                                </select>
-                                <select id="documentSearchRepository" aria-label="Search repository">
-                                    <option value="">All repositories</option>
-                                </select>
-                                <select id="documentSearchCategory" aria-label="Search category">
-                                    <option value="">All categories</option>
-                                    <option>SOPs</option>
-                                    <option>Safety Manuals</option>
-                                    <option>Inspection Reports</option>
-                                    <option>Audit Reports</option>
-                                    <option>Policies and Guidelines</option>
-                                    <option>Training Documents</option>
-                                    <option>Other Documents</option>
-                                </select>
-                                <button type="submit">Search</button>
-                            </div>
-                        </form>
-                        <ul id="documentSearchResults" class="doc-result-list"></ul>
+                </div>
+            </section>
+            <section id="repositories" class="document-panel repository-management" aria-labelledby="repositoryManagementTitle">
+                <div class="section-heading">
+                    <div>
+                        <p class="kicker">REPOSITORY MANAGEMENT</p>
+                        <h2 id="repositoryManagementTitle">Browse by document category</h2>
                     </div>
                 </div>
+                <div id="repositoryCategoryGrid" class="repository-card-grid" aria-live="polite"><p class="repository-empty-state">Loading category counts...</p></div>
+                <div id="repositoryCards" class="repository-card-grid repository-instance-grid" aria-live="polite"><p class="repository-empty-state">Loading repositories...</p></div>
             </section>
         </main>
     </div>
@@ -736,7 +710,7 @@
                 if (!documents.length) {
                     const row = document.createElement("tr");
                     const cell = document.createElement("td");
-                    cell.colSpan = 4;
+                    cell.colSpan = 7;
                     cell.textContent = "No documents uploaded yet.";
                     row.append(cell);
                     tableBody.replaceChildren(row);
@@ -754,10 +728,24 @@
                     nameCell.append(title, document.createElement("br"), filename);
 
                     const repositoryCell = document.createElement("td");
-                    repositoryCell.textContent = [doc.repository || "No repository", doc.category || "Other Documents"].join(" · ");
+                    const categoryCell = document.createElement("td");
+                    categoryCell.textContent = doc.category || "Other Documents";
+                    repositoryCell.textContent = doc.repository || "No repository";
 
-                    const statusCell = document.createElement("td");
-                    statusCell.textContent = doc.indexed ? `Indexed · ${doc.chunk_count || 0} chunks` : (doc.status || "Uploaded");
+                    const uploadedCell = document.createElement("td");
+                    uploadedCell.textContent = doc.created_at ? new Date(doc.created_at).toLocaleDateString() : "Not available";
+                    const extractionCell = document.createElement("td");
+                    const extractionStatus = doc.extraction_status || doc.processing_status || "Not extracted";
+                    const extractionBadge = document.createElement("span");
+                    extractionBadge.className = `status-tag ${String(extractionStatus).toLowerCase().replaceAll(" ", "_")}`;
+                    extractionBadge.textContent = extractionStatus;
+                    extractionCell.append(extractionBadge);
+                    const indexingCell = document.createElement("td");
+                    const indexingStatus = doc.indexed ? "indexed" : doc.indexing_status || "not_indexed";
+                    const indexingBadge = document.createElement("span");
+                    indexingBadge.className = `status-tag ${indexingStatus}`;
+                    indexingBadge.textContent = doc.indexed ? `Indexed · ${doc.chunk_count || 0} chunks` : indexingStatus.replaceAll("_", " ");
+                    indexingCell.append(indexingBadge);
 
                     const actionsCell = document.createElement("td");
                     const actions = document.createElement("div");
@@ -811,7 +799,7 @@
                     actions.append(deleteBtn);
 
                     actionsCell.append(actions);
-                    row.append(nameCell, repositoryCell, statusCell, actionsCell);
+                    row.append(nameCell, categoryCell, repositoryCell, uploadedCell, extractionCell, indexingCell, actionsCell);
                     return row;
                 });
                 tableBody.replaceChildren(...rows);
@@ -897,7 +885,7 @@
             } catch (error) {
                 const row = document.createElement("tr");
                 const cell = document.createElement("td");
-                cell.colSpan = 4;
+                cell.colSpan = 7;
                 cell.textContent = "Unable to load documents.";
                 row.append(cell);
                 tableBody.replaceChildren(row);
@@ -975,128 +963,16 @@
             }
         }
 
-        async function handleSearch(event) {
-            event.preventDefault();
-            const input = document.getElementById("documentSearchInput");
-            const resultsEl = document.getElementById("documentSearchResults");
-            const searchBtn = event.currentTarget.querySelector("button[type='submit']");
-            if (!input || !resultsEl) return;
-
-            const query = input.value.trim();
-            if (!query) {
-                const item = document.createElement("li");
-                item.textContent = "Enter a search phrase to retrieve document snippets.";
-                resultsEl.replaceChildren(item);
-                return;
-            }
-
-            if (searchBtn) searchBtn.disabled = true;
-            try {
-                const payload = await requestJson("/api/knowledge/search", {
-                    method: "POST",
-                    headers: { "Content-Type": "application/json" },
-                    body: JSON.stringify({
-                        query,
-                        top_k: 5,
-                        mode: document.getElementById("documentSearchMode")?.value || "semantic",
-                        repository_id: document.getElementById("documentSearchRepository")?.value || null,
-                        category: document.getElementById("documentSearchCategory")?.value || null,
-                    })
-                });
-
-                const results = payload.results || [];
-                if (!results.length) {
-                    const item = document.createElement("li");
-                    item.textContent = "No matching document chunks were found.";
-                    resultsEl.replaceChildren(item);
-                    return;
-                }
-
-                const groups = new Map();
-                results
-                    .slice()
-                    .sort((first, second) => Number(second.similarity || 0) - Number(first.similarity || 0))
-                    .forEach((result) => {
-                        const documentKey = result.stored_name || result.original_filename || result.filename || "Document";
-                        if (!groups.has(documentKey)) groups.set(documentKey, []);
-                        groups.get(documentKey).push(result);
-                    });
-
-                function makePassage(result, index) {
-                    const passage = document.createElement("div");
-                    passage.className = "search-passage";
-                    const metadata = document.createElement("small");
-                    metadata.className = "search-passage-meta";
-                    const chunkNumber = Number(result.chunk_index);
-                    const location = result.page !== null && result.page !== undefined
-                        ? `Page ${result.page}`
-                        : Number.isFinite(chunkNumber) ? `Chunk ${chunkNumber + 1}` : `Passage ${index + 1}`;
-                    const hasSimilarity = result.similarity !== null && result.similarity !== undefined
-                        && Number.isFinite(Number(result.similarity));
-                    const score = hasSimilarity ? Number(result.similarity).toFixed(3) : "n/a";
-                    metadata.textContent = [
-                        result.repository,
-                        result.category,
-                        result.section_heading,
-                        location,
-                        `similarity ${score}`,
-                    ].filter(Boolean).join(" · ");
-
-                    const text = typeof result.text === "string" ? result.text : "";
-                    const excerpt = document.createElement("p");
-                    excerpt.className = "search-passage-excerpt";
-                    excerpt.textContent = `${text.slice(0, 240)}${text.length > 240 ? "…" : ""}`;
-                    passage.append(metadata, excerpt);
-
-                    if (text) {
-                        const fullPassage = document.createElement("details");
-                        fullPassage.className = "search-full-passage";
-                        const summary = document.createElement("summary");
-                        summary.textContent = "View Full Passage";
-                        const fullText = document.createElement("pre");
-                        fullText.textContent = text;
-                        fullPassage.append(summary, fullText);
-                        passage.append(fullPassage);
-                    }
-                    return passage;
-                }
-
-                const cards = Array.from(groups.entries(), ([documentKey, passages]) => {
-                    const card = document.createElement("li");
-                    card.className = "search-result-group";
-                    const filename = document.createElement("strong");
-                    filename.textContent = passages[0].original_filename || passages[0].filename || documentKey;
-                    const count = document.createElement("small");
-                    count.textContent = passages.length === 1 ? "1 matching passage" : `${passages.length} matching passages`;
-                    card.append(filename, count, makePassage(passages[0], 0));
-
-                    if (passages.length > 1) {
-                        const more = document.createElement("details");
-                        more.className = "search-more-passages";
-                        const summary = document.createElement("summary");
-                        summary.textContent = `More passages (${passages.length - 1})`;
-                        more.append(summary, ...passages.slice(1).map((result, index) => makePassage(result, index + 1)));
-                        card.append(more);
-                    }
-                    return card;
-                });
-                resultsEl.replaceChildren(...cards);
-            } catch (error) {
-                const item = document.createElement("li");
-                item.textContent = error.message;
-                resultsEl.replaceChildren(item);
-            } finally {
-                if (searchBtn) searchBtn.disabled = false;
-            }
-        }
-
         async function loadRepositories() {
-            const payload = await requestJson("/api/repositories");
-            const repositories = payload.repositories || [];
+            const [repositoryPayload, documentPayload] = await Promise.all([
+                requestJson("/api/repositories"),
+                requestJson("/api/documents"),
+            ]);
+            const repositories = repositoryPayload.repositories || [];
+            const documents = documentPayload.documents || [];
             const controls = [
                 ["uploadRepository", "No repository"],
                 ["documentRepositoryFilter", "All repositories"],
-                ["documentSearchRepository", "All repositories"],
             ];
             controls.forEach(([id, label]) => {
                 const select = document.getElementById(id);
@@ -1109,6 +985,67 @@
                 select.replaceChildren(...options);
                 select.value = selected;
             });
+
+            const categories = [
+                "SOPs", "Safety Manuals", "Inspection Reports", "Audit Reports",
+                "Policies and Guidelines", "Training Documents", "Other Documents",
+            ];
+            const categoryGrid = document.getElementById("repositoryCategoryGrid");
+            if (categoryGrid) {
+                categoryGrid.replaceChildren(...categories.map((category) => {
+                    const card = document.createElement("article");
+                    card.className = "repository-card";
+                    const heading = document.createElement("h3");
+                    heading.textContent = category;
+                    const count = document.createElement("strong");
+                    count.textContent = String(documents.filter((item) => item.category === category).length);
+                    const label = document.createElement("small");
+                    label.textContent = "documents";
+                    const browse = document.createElement("button");
+                    browse.type = "button";
+                    browse.className = "button button-muted button-small";
+                    browse.textContent = "Browse";
+                    browse.addEventListener("click", () => {
+                        document.getElementById("documentCategoryFilter").value = category;
+                        renderDocumentList();
+                        document.getElementById("documentsTableWrap").scrollIntoView({ behavior: "smooth", block: "start" });
+                    });
+                    card.append(heading, count, label, browse);
+                    return card;
+                }));
+            }
+
+            const repositoryCards = document.getElementById("repositoryCards");
+            if (repositoryCards) {
+                if (!repositories.length) {
+                    const empty = document.createElement("p");
+                    empty.className = "repository-empty-state";
+                    empty.textContent = "No repositories yet. Create one above to organize documents.";
+                    repositoryCards.replaceChildren(empty);
+                } else {
+                    repositoryCards.replaceChildren(...repositories.map((repository) => {
+                        const card = document.createElement("article");
+                        card.className = "repository-card repository-instance";
+                        const heading = document.createElement("h3");
+                        heading.textContent = repository.name;
+                        const count = document.createElement("strong");
+                        count.textContent = String(repository.document_count || 0);
+                        const label = document.createElement("small");
+                        label.textContent = repository.document_count === 1 ? "document" : "documents";
+                        const browse = document.createElement("button");
+                        browse.type = "button";
+                        browse.className = "button button-muted button-small";
+                        browse.textContent = "Browse";
+                        browse.addEventListener("click", () => {
+                            document.getElementById("documentRepositoryFilter").value = repository.repository_id;
+                            renderDocumentList();
+                            document.getElementById("documentsTableWrap").scrollIntoView({ behavior: "smooth", block: "start" });
+                        });
+                        card.append(heading, count, label, browse);
+                        return card;
+                    }));
+                }
+            }
         }
 
         async function createRepository() {
@@ -1149,9 +1086,7 @@
             await VigilantAuth.ready();
             if (!await VigilantAuth.requireAuth()) return;
             const uploadForm = document.getElementById("documentUploadForm");
-            const searchForm = document.getElementById("documentSearchForm");
             if (uploadForm) uploadForm.addEventListener("submit", handleUpload);
-            if (searchForm) searchForm.addEventListener("submit", handleSearch);
             document.getElementById("createRepositoryButton")?.addEventListener("click", createRepository);
             ["documentRepositoryFilter", "documentCategoryFilter", "documentTypeFilter", "documentStatusFilter"].forEach((id) => {
                 document.getElementById(id)?.addEventListener("change", renderDocumentList);

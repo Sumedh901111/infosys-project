@@ -5,6 +5,7 @@
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>VigilantAI | Knowledge Base</title>
     <link rel="stylesheet" href="/style.css?v=20261018-2">
+    <link rel="stylesheet" href="/enterprise.css?v=20261103-1">
     <script src="/auth.js?v=20261102-1" defer></script>
     <script src="/app.js?v=20261102-1" defer></script>
     <style>
@@ -47,15 +48,7 @@
                 <span class="brand-mark">V</span>
                 <span class="brand-copy"><strong>VigilantAI</strong><small>WORKPLACE SAFETY</small></span>
             </a>
-            <nav class="primary-nav" aria-label="Main navigation">
-                <a href="/" data-route="home"><span>Overview</span></a>
-                <a href="/upload" data-route="upload"><span>Upload media</span></a>
-                <a href="/documents" data-route="documents"><span>Document intelligence</span></a>
-                <a href="/knowledge" data-route="knowledge"><span>Knowledge Base</span></a>
-                <a href="/workflow" data-route="workflow"><span>Safety workflow</span></a>
-                <a href="/results" data-route="results"><span>Results</span></a>
-                <a href="/analytics" data-route="analytics"><span>Analytics</span></a>
-            </nav>
+            <nav class="primary-nav" aria-label="Main navigation"></nav>
             <div class="rail-footer"><span class="status-dot"></span><span id="railStatus">Checking system</span></div>
         </aside>
         <main class="page-main">
@@ -88,7 +81,7 @@
                         </label>
                         <button type="submit">Search</button>
                     </form>
-                    <p id="knowledgeNotice" class="knowledge-notice" role="status" aria-live="polite"></p>
+                    <p id="knowledgeNotice" class="knowledge-notice" role="status" aria-live="polite">Search document passages to view source-backed results.</p>
                     <ul id="knowledgeResults" class="knowledge-results"></ul>
                 </div>
                 <div class="document-panel knowledge-panel">
@@ -99,7 +92,7 @@
                             <button id="rebuildKnowledgeIndex" type="button">Rebuild index</button>
                         </div>
                     </div>
-                    <div id="knowledgeStats" class="knowledge-stats" aria-live="polite"></div>
+                    <div id="knowledgeStats" class="knowledge-stats" aria-live="polite"><div><span>Index status</span><strong>Loading...</strong></div></div>
                 </div>
             </section>
         </main>

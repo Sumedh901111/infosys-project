@@ -4,6 +4,17 @@ const pageName = document.body.dataset.page;
 const MAX_FILE_SIZE = 50 * 1024 * 1024;
 const IMAGE_EXTENSIONS = new Set(["jpg", "jpeg", "png", "webp"]);
 const VIDEO_EXTENSIONS = new Set(["mp4", "mov", "avi"]);
+const APPLICATION_NAVIGATION = [
+    { key: "dashboard", label: "Dashboard", href: "/", icon: "<rect x='3' y='3' width='7' height='7' rx='1'/><rect x='14' y='3' width='7' height='5' rx='1'/><rect x='14' y='11' width='7' height='10' rx='1'/><rect x='3' y='13' width='7' height='8' rx='1'/>" },
+    { key: "ppe-monitoring", label: "PPE Monitoring", href: "/workflow", icon: "<path d='M12 3 20 6v5c0 5-3.4 8.3-8 10-4.6-1.7-8-5-8-10V6l8-3Z'/><path d='m9 12 2 2 4-4'/>" },
+    { key: "upload", label: "Upload Media", href: "/upload", icon: "<path d='M12 16V4'/><path d='m7 9 5-5 5 5'/><path d='M4 16v4h16v-4'/>" },
+    { key: "reports", label: "Reports", href: "/reports.html", icon: "<path d='M7 3h7l5 5v13H7z'/><path d='M14 3v6h6M10 13h6M10 17h6'/>" },
+    { key: "analytics", label: "Analytics", href: "/analytics", icon: "<path d='M4 19V9M10 19V5M16 19v-7M22 19H2'/>" },
+    { key: "documents", label: "Document Intelligence", href: "/documents#document-intelligence", icon: "<path d='M7 3h7l5 5v13H7z'/><path d='M14 3v6h6M10 13h6M10 17h6'/>" },
+    { key: "repositories", label: "Document Repositories", href: "/documents#repositories", icon: "<path d='M3 7h7l2 2h9v10H3z'/><path d='M3 7V5h7l2 2'/>" },
+    { key: "knowledge", label: "Knowledge Base", href: "/knowledge", icon: "<circle cx='10.5' cy='10.5' r='6.5'/><path d='m16 16 5 5M8 10h5M8 13h3'/>" },
+    { key: "settings", label: "Settings", href: "/settings.html", icon: "<circle cx='12' cy='12' r='3'/><path d='m19.4 15 .1.1 1.4 1.1-1.4 2.4-1.7-.7a8 8 0 0 1-1.7 1l-.3 1.8h-2.8l-.3-1.8a8 8 0 0 1-1.7-1l-1.7.7-1.4-2.4L5.3 15a8 8 0 0 1 0-2l-1.4-1.1 1.4-2.4 1.7.7a8 8 0 0 1 1.7-1L9 7.4h2.8l.3 1.8a8 8 0 0 1 1.7 1l1.7-.7 1.4 2.4-1.4 1.1a8 8 0 0 1-.1 2Z'/>" },
+];
 
 let selectedFile = null;
 let previewUrl = null;
@@ -28,14 +39,172 @@ function makeElement(tagName, className, text) {
     return element;
 }
 
-function setActiveNavigation() {
-    const activePage = pageName === "analysis-detail" ? "results" : pageName;
+function getActiveNavigationKey() {
+    if (pageName === "home") return "dashboard";
+    if (pageName === "workflow") return "ppe-monitoring";
+    if (pageName === "documents") return window.location.hash === "#repositories" ? "repositories" : "documents";
+    if (pageName === "analysis-detail" || pageName === "results") return "reports";
+    return pageName;
+}
+
+function setActiveNavigation(activePage = getActiveNavigationKey(), revealActive = true) {
+    let activeLink = null;
     document.querySelectorAll("[data-route]").forEach((link) => {
         const active = link.dataset.route === activePage;
         link.classList.toggle("active", active);
-        if (active) link.setAttribute("aria-current", "page");
+        if (active) {
+            link.setAttribute("aria-current", "page");
+            activeLink = link;
+        }
         else link.removeAttribute("aria-current");
     });
+    const currentPage = document.querySelector(".topbar-crumb strong");
+    const activeItem = APPLICATION_NAVIGATION.find((item) => item.key === activePage);
+    if (currentPage && activeItem) currentPage.textContent = activeItem.label;
+    if (revealActive && activeLink) {
+        const navigation = activeLink.closest(".primary-nav");
+        const navigationRect = navigation.getBoundingClientRect();
+        const linkRect = activeLink.getBoundingClientRect();
+        const horizontalOverflow = navigation.scrollWidth > navigation.clientWidth;
+        if (horizontalOverflow && (linkRect.left < navigationRect.left || linkRect.right > navigationRect.right)) {
+            navigation.scrollTo({ left: navigation.scrollLeft + linkRect.left - navigationRect.left, behavior: "smooth" });
+        } else if (linkRect.top < navigationRect.top || linkRect.bottom > navigationRect.bottom) {
+            navigation.scrollTo({ top: navigation.scrollTop + linkRect.top - navigationRect.top, behavior: "smooth" });
+        }
+    }
+}
+
+function initDocumentSectionNavigation() {
+    if (pageName !== "documents") return;
+    const sections = [
+        { key: "documents", element: document.getElementById("document-intelligence") },
+        { key: "repositories", element: document.getElementById("repositories") },
+    ].filter((section) => section.element);
+    if (!sections.length) return;
+    let activeSectionKey = window.location.hash === "#repositories" ? "repositories" : "documents";
+    let programmaticScrollTarget = null;
+    let scrollSettleTimer = null;
+
+    const scrollToSection = (key) => {
+        const section = sections.find((item) => item.key === key);
+        if (!section) return;
+        activeSectionKey = key;
+        const reduceMotion = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+        programmaticScrollTarget = key;
+        window.clearTimeout(scrollSettleTimer);
+        section.element.scrollIntoView({ behavior: reduceMotion ? "auto" : "smooth", block: "start" });
+        history.replaceState(null, "", `${window.location.pathname}#${section.element.id}`);
+        setActiveNavigation(key, true);
+        scrollSettleTimer = window.setTimeout(() => {
+            programmaticScrollTarget = null;
+            updateSection();
+        }, reduceMotion ? 0 : 700);
+    };
+
+    document.querySelector(".primary-nav")?.addEventListener("click", (event) => {
+        const link = event.target.closest("a[data-route]");
+        if (!link || !["documents", "repositories"].includes(link.dataset.route)) return;
+        const targetPath = new URL(link.href, window.location.href).pathname.replace(/\.html$/, "");
+        const currentPath = window.location.pathname.replace(/\.html$/, "");
+        if (targetPath !== currentPath) return;
+        event.preventDefault();
+        scrollToSection(link.dataset.route);
+    });
+
+    let scheduled = false;
+    const updateSection = () => {
+        if (programmaticScrollTarget) return;
+        if (scheduled) return;
+        scheduled = true;
+        window.requestAnimationFrame(() => {
+            scheduled = false;
+            const activationLine = window.innerHeight * 0.5;
+            const passedSections = sections.filter((section) => section.element.getBoundingClientRect().top <= activationLine);
+            const activeSection = passedSections[passedSections.length - 1] || sections[0];
+            if (activeSectionKey !== activeSection.key) {
+                activeSectionKey = activeSection.key;
+                history.replaceState(null, "", `${window.location.pathname}#${activeSection.element.id}`);
+                setActiveNavigation(activeSection.key, true);
+            }
+        });
+    };
+    window.addEventListener("scroll", updateSection, { passive: true });
+    window.addEventListener("resize", updateSection, { passive: true });
+    window.addEventListener("hashchange", updateSection);
+    const resumeTracking = (event) => {
+        if (!programmaticScrollTarget) return;
+        if (event.type === "keydown" && !["ArrowDown", "ArrowUp", "PageDown", "PageUp", "Home", "End"].includes(event.key)) return;
+        if (event.target?.closest?.("input, select, textarea, [contenteditable='true']")) return;
+        programmaticScrollTarget = null;
+        window.clearTimeout(scrollSettleTimer);
+        updateSection();
+    };
+    window.addEventListener("wheel", resumeTracking, { passive: true });
+    window.addEventListener("touchstart", resumeTracking, { passive: true });
+    window.addEventListener("keydown", resumeTracking);
+
+    const initialKey = window.location.hash === "#repositories" ? "repositories" : "documents";
+    if (window.location.hash) scrollToSection(initialKey);
+    else updateSection();
+}
+
+function initApplicationShell() {
+    const navigation = document.querySelector(".primary-nav");
+    const pageMain = document.querySelector(".page-main");
+    const profile = VigilantAuth.getUserProfile() || {};
+    if (navigation) {
+        navigation.replaceChildren(...APPLICATION_NAVIGATION.map((item) => {
+            const link = document.createElement("a");
+            link.href = item.href;
+            link.dataset.route = item.key;
+            const icon = document.createElement("span");
+            icon.className = "nav-icon";
+            icon.setAttribute("aria-hidden", "true");
+            icon.innerHTML = `<svg viewBox="0 0 24 24">${item.icon}</svg>`;
+            const label = document.createElement("span");
+            label.textContent = item.label;
+            link.append(icon, label);
+            return link;
+        }));
+    }
+    if (!pageMain || pageMain.querySelector(".topbar")) return;
+
+    const activePage = getActiveNavigationKey();
+    const pageLabel = APPLICATION_NAVIGATION.find((item) => item.key === activePage)?.label || "Workspace";
+    const topbar = document.createElement("div");
+    topbar.className = "topbar";
+    const crumb = document.createElement("div");
+    crumb.className = "topbar-crumb";
+    const productMark = document.createElement("span");
+    productMark.className = "topbar-brand-mark";
+    productMark.textContent = "V";
+    const productName = document.createElement("span");
+    productName.textContent = "VigilantAI / ";
+    const currentPage = document.createElement("strong");
+    currentPage.textContent = pageLabel;
+    crumb.append(productMark, productName, currentPage);
+    const user = document.createElement("div");
+    user.className = "topbar-user";
+    const avatar = document.createElement("span");
+    avatar.className = "topbar-avatar";
+    if (profile.picture) {
+        const image = document.createElement("img");
+        image.src = profile.picture;
+        image.alt = "";
+        avatar.append(image);
+    } else {
+        avatar.textContent = (profile.name || profile.email || "U").slice(0, 1).toUpperCase();
+    }
+    const userCopy = document.createElement("span");
+    userCopy.className = "topbar-user-copy";
+    const name = document.createElement("strong");
+    name.textContent = profile.name || profile.email || "Signed-in user";
+    const role = document.createElement("span");
+    role.textContent = profile.role === "admin" ? "Administrator" : "Workspace member";
+    userCopy.append(name, role);
+    user.append(avatar, userCopy);
+    topbar.append(crumb, user);
+    pageMain.prepend(topbar);
 }
 
 async function requestJson(url, options = {}) {
@@ -251,6 +420,7 @@ function initHomePage() {
     const tableBody = document.getElementById("recentActivity");
     const emptyState = document.getElementById("recentEmpty");
     const table = document.querySelector(".activity-panel .table-wrap");
+    loadDashboardMetrics();
     if (!tableBody || !emptyState) return;
 
     requestJson("/api/results?limit=5")
@@ -268,6 +438,37 @@ function initHomePage() {
             emptyState.querySelector("strong").textContent = "Activity could not be loaded";
             emptyState.querySelector("p").textContent = "Check the API connection and refresh this page.";
         });
+}
+
+async function loadDashboardMetrics() {
+    const metricRequests = await Promise.allSettled([
+        requestJson("/api/knowledge/stats"),
+        requestJson("/api/documents?status=completed"),
+        requestJson("/api/analytics"),
+    ]);
+    const [documentsStats, processedDocuments, analytics] = metricRequests.map((result) =>
+        result.status === "fulfilled" ? result.value : null,
+    );
+    const values = {
+        homeDocuments: documentsStats?.total_documents,
+        homeProcessed: processedDocuments?.total,
+        homeIndexed: documentsStats?.indexed_documents,
+        homeChunks: documentsStats?.total_chunks,
+        homeDetections: analytics?.total_detections,
+        homeViolations: analytics?.safety_rules_configured
+            ? analytics.model_indicated_violation_count
+            : "Not configured",
+    };
+    Object.entries(values).forEach(([id, value]) => {
+        const element = document.getElementById(id);
+        if (element) element.textContent = value === null || value === undefined ? "Unavailable" : String(value);
+    });
+    const failedRequests = metricRequests.filter((result) => result.status === "rejected").length;
+    const notice = document.getElementById("dashboardMetricsNotice");
+    if (notice && failedRequests) {
+        notice.hidden = false;
+        notice.textContent = "Some workspace metrics could not be loaded from the API.";
+    }
 }
 
 function createActivityRow(record) {
@@ -968,13 +1169,13 @@ async function initAnalyticsPage() {
     if (!refreshButton || !applyButton) return;
 
     const chartInstances = new Map();
-    const palette = ["#4bd8ba", "#f2b45f", "#69b6d2", "#f27e83", "#b2cf73", "#e58fb6", "#7399c2", "#d98b59", "#80c49b", "#a2aeb7"];
+    const palette = ["#1f64a3", "#167c79", "#5c91bd", "#739c9b", "#8ba4ba", "#5c7e9f", "#9aaebe", "#47738e", "#78a99d", "#a2afbd"];
     const statusColors = {
-        completed: "#4bd8ba",
-        failed: "#fb7880",
-        processing: "#f2b45f",
-        pending: "#69b6d2",
-        queued: "#a2aeb7",
+        completed: "#238269",
+        failed: "#b83e46",
+        processing: "#a96812",
+        pending: "#1f64a3",
+        queued: "#77879a",
     };
     let requestVersion = 0;
 
@@ -1042,12 +1243,12 @@ async function initAnalyticsPage() {
             label,
             data: values,
             backgroundColor: isDonut ? colors : colors[0],
-            borderColor: isDonut ? "#111a20" : colors[0],
+            borderColor: isDonut ? "#ffffff" : colors[0],
             borderWidth: isDonut ? 2 : 1,
         };
         if (type === "line") {
-            dataset.backgroundColor = "rgba(75, 216, 186, 0.14)";
-            dataset.borderColor = "#4bd8ba";
+            dataset.backgroundColor = "rgba(31, 100, 163, 0.12)";
+            dataset.borderColor = "#1f64a3";
             dataset.borderWidth = 2;
             dataset.fill = true;
             dataset.tension = 0.24;
@@ -1113,7 +1314,7 @@ async function initAnalyticsPage() {
                 "line",
                 chartContext(data, `${completedContext}; dates shown only where saved analyses exist`),
                 "No completed analyses in this date range.",
-                ["#4bd8ba"],
+                ["#1f64a3"],
                 "Completed analyses",
             );
             renderChart(
@@ -1143,7 +1344,7 @@ async function initAnalyticsPage() {
                 "bar",
                 chartContext(data, `${data.confidence_sample_count} saved detection confidence scores`),
                 "No saved confidence scores for these filters.",
-                ["#69b6d2"],
+                ["#167c79"],
                 "Detections",
             );
         } catch (error) {
@@ -1177,19 +1378,41 @@ async function initAnalyticsPage() {
     await load();
 }
 
+async function initSettingsPage() {
+    const profile = VigilantAuth.getUserProfile() || {};
+    document.getElementById("settingsName").textContent = profile.name || "Not provided";
+    document.getElementById("settingsEmail").textContent = profile.email || "Not provided";
+    document.getElementById("settingsRole").textContent = profile.role === "admin" ? "Administrator" : "Workspace member";
+
+    const checks = await Promise.allSettled([
+        requestJson("/api/auth/status"),
+        requestJson("/api/knowledge/stats"),
+        requestJson("/api/health"),
+    ]);
+    const authStatus = checks[0].status === "fulfilled" ? checks[0].value : null;
+    const knowledgeStats = checks[1].status === "fulfilled" ? checks[1].value : null;
+    const health = checks[2].status === "fulfilled" ? checks[2].value : null;
+    document.getElementById("settingsAuthState").textContent = authStatus?.auth_enabled ? "Connected" : "Unavailable";
+    document.getElementById("settingsVectorState").textContent = knowledgeStats?.vector_db_status || "Unavailable";
+    document.getElementById("settingsModelState").textContent = health?.detection?.available ? "Available" : "Unavailable";
+}
+
 async function startApplication() {
     await VigilantAuth.init();
     await VigilantAuth.requireAuth();
     if (!VigilantAuth.getUserProfile()) return;
 
+    initApplicationShell();
     setActiveNavigation();
+    initDocumentSectionNavigation();
     refreshSystemStatus();
     if (pageName === "home") initHomePage();
     if (pageName === "upload") initUploadPage();
     if (pageName === "workflow") initWorkflowPage();
-    if (pageName === "results") initResultsPage();
+    if (pageName === "results" || pageName === "reports") initResultsPage();
     if (pageName === "analytics") initAnalyticsPage();
     if (pageName === "analysis-detail") initAnalysisDetailPage();
+    if (pageName === "settings") initSettingsPage();
 }
 
 startApplication().catch((error) => {

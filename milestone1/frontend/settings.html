@@ -1,0 +1,48 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <meta name="theme-color" content="#f3f6fa">
+    <title>Settings | VigilantAI</title>
+    <link rel="stylesheet" href="/style.css?v=20261018-2">
+    <link rel="stylesheet" href="/enterprise.css?v=20261103-1">
+    <script src="/auth.js?v=20261102-1" defer></script>
+    <script src="/app.js?v=20261103-1" defer></script>
+</head>
+<body data-page="settings">
+    <div class="app-shell">
+        <aside class="side-rail">
+            <a class="brand" href="/" aria-label="VigilantAI dashboard"><span class="brand-mark">V</span><span class="brand-copy"><strong>VigilantAI</strong><small>WORKPLACE SAFETY</small></span></a>
+            <nav class="primary-nav" aria-label="Main navigation"></nav>
+            <div class="rail-footer"><span class="status-dot"></span><span id="railStatus">Checking system</span></div>
+        </aside>
+        <main class="page-main">
+            <header class="page-head">
+                <div><p class="kicker">WORKSPACE CONFIGURATION</p><h1>Settings</h1><p class="page-summary">View your verified account and current service availability.</p></div>
+                <div class="system-pill" id="systemStatus" data-state="checking">Checking model status</div>
+            </header>
+            <section class="settings-grid">
+                <article class="panel settings-panel">
+                    <p class="kicker">SIGNED-IN ACCOUNT</p>
+                    <h2>Identity</h2>
+                    <dl class="settings-list">
+                        <div><dt>Name</dt><dd id="settingsName">Loading</dd></div>
+                        <div><dt>Email</dt><dd id="settingsEmail">Loading</dd></div>
+                        <div><dt>Access level</dt><dd id="settingsRole">Loading</dd></div>
+                    </dl>
+                </article>
+                <article class="panel settings-panel">
+                    <p class="kicker">SERVICE STATUS</p>
+                    <h2>Connected services</h2>
+                    <dl class="settings-list">
+                        <div><dt>Firebase authentication</dt><dd id="settingsAuthState">Checking</dd></div>
+                        <div><dt>Document vector store</dt><dd id="settingsVectorState">Checking</dd></div>
+                        <div><dt>PPE detection model</dt><dd id="settingsModelState">Checking</dd></div>
+                    </dl>
+                </article>
+            </section>
+        </main>
+    </div>
+</body>
+</html>
