@@ -7,6 +7,7 @@ const VIDEO_EXTENSIONS = new Set(["mp4", "mov", "avi"]);
 const APPLICATION_NAVIGATION = [
     { key: "dashboard", label: "Dashboard", href: "/", icon: "<rect x='3' y='3' width='7' height='7' rx='1'/><rect x='14' y='3' width='7' height='5' rx='1'/><rect x='14' y='11' width='7' height='10' rx='1'/><rect x='3' y='13' width='7' height='8' rx='1'/>" },
     { key: "ppe-monitoring", label: "PPE Monitoring", href: "/workflow", icon: "<path d='M12 3 20 6v5c0 5-3.4 8.3-8 10-4.6-1.7-8-5-8-10V6l8-3Z'/><path d='m9 12 2 2 4-4'/>" },
+    { key: "visual-policy", label: "Visual Policy Analysis", href: "/visual-policy", icon: "<path d='M2 12s3-7 10-7 10 7 10 7-3 7-10 7-10-7-10-7Z'/><circle cx='12' cy='12' r='3'/><path d='m19 19 3 3M17 17l2 2'/>" },
     { key: "upload", label: "Upload Media", href: "/upload", icon: "<path d='M12 16V4'/><path d='m7 9 5-5 5 5'/><path d='M4 16v4h16v-4'/>" },
     { key: "reports", label: "Reports", href: "/reports.html", icon: "<path d='M7 3h7l5 5v13H7z'/><path d='M14 3v6h6M10 13h6M10 17h6'/>" },
     { key: "analytics", label: "Analytics", href: "/analytics", icon: "<path d='M4 19V9M10 19V5M16 19v-7M22 19H2'/>" },
@@ -42,6 +43,7 @@ function makeElement(tagName, className, text) {
 function getActiveNavigationKey() {
     if (pageName === "home") return "dashboard";
     if (pageName === "workflow") return "ppe-monitoring";
+    if (pageName === "visual-policy") return "visual-policy";
     if (pageName === "documents") return window.location.hash === "#repositories" ? "repositories" : "documents";
     if (pageName === "analysis-detail" || pageName === "results") return "reports";
     return pageName;
@@ -246,6 +248,25 @@ async function responseError(response) {
     error.payload = typeof detail === "object" ? detail : payload;
     error.status = response.status;
     return error;
+}
+
+function policyRequestErrorMessage(error) {
+    if (error.status === 400) return error.message || "The image or analysis options were rejected. Check the form and retry.";
+    if (error.status === 401) return "Your sign-in could not be verified. Sign in again, then retry the analysis.";
+    if (error.status === 422) {
+        const details = Array.isArray(error.payload) ? error.payload : [];
+        const messages = details.map((item) => {
+            const field = Array.isArray(item.loc) ? item.loc.at(-1) : null;
+            return `${field ? `${field}: ` : ""}${item.msg || "Invalid value"}`;
+        });
+        return messages.length
+            ? `The request did not match the analysis form: ${messages.join("; ")}`
+            : "The request did not match the analysis form. Check the image and optional fields.";
+    }
+    if (error.status === 502) {
+        return error.message || "AI generation failed. No completed analysis was returned; retry when the service is available.";
+    }
+    return error.message || "The analysis request failed. Please retry.";
 }
 
 async function fetchAuthenticatedBlob(url) {
@@ -1397,6 +1418,532 @@ async function initSettingsPage() {
     document.getElementById("settingsModelState").textContent = health?.detection?.available ? "Available" : "Unavailable";
 }
 
+function renderPolicyResults(data, container, originalPreviewUrl) {
+    container.replaceChildren();
+
+    // 1. Header & Summary Meta
+    const headerDiv = makeElement("div", "policy-results-header");
+    const titleDiv = document.createElement("div");
+    titleDiv.append(
+        makeElement("p", "kicker", "EVIDENCE & POLICY SYNTHESIS"),
+        makeElement("h2", "", "Visual Policy Analysis Results")
+    );
+    const badgeRow = makeElement("div", "policy-badge-row");
+    badgeRow.append(
+        makeElement("span", "policy-badge", `Analysis ID: ${data.analysis_id ? String(data.analysis_id).slice(0, 10) : "Unavailable"}`),
+        makeElement("span", "policy-badge", `Zone: ${data.zone || "Not specified"}`),
+        makeElement("span", "policy-badge", `Model: ${data.model_name || data.model || "Unavailable"}`),
+        makeElement("span", "policy-badge", `PPE rules: ${(data.safety_assessment || {}).status || "Unavailable"}`)
+    );
+    headerDiv.append(titleDiv, badgeRow);
+
+    // 2. Image Comparison
+    const imgGrid = makeElement("div", "image-compare-grid");
+
+    const origCard = makeElement("div", "image-compare-card");
+    const origHeader = document.createElement("header");
+    origHeader.append(makeElement("h4", "", "Uploaded Source Image"));
+    const origImg = document.createElement("img");
+    origImg.src = originalPreviewUrl;
+    origImg.alt = "Uploaded workplace image";
+    origCard.append(origHeader, origImg);
+
+    const annotCard = makeElement("div", "image-compare-card");
+    const annotHeader = document.createElement("header");
+    annotHeader.append(makeElement("h4", "", "YOLOv8 Detection Annotation"));
+    const annotImg = document.createElement("img");
+    annotImg.alt = "Workplace image annotated with PPE detections";
+    annotCard.append(annotHeader, annotImg);
+
+    const downloadBtn = makeElement("button", "button button-muted", "Download Annotated Image");
+    downloadBtn.type = "button";
+    downloadBtn.disabled = true;
+
+    const annotUrl = data.annotated_image_url || data.annotated_url;
+    if (annotUrl) {
+        loadAuthenticatedMedia(annotImg, annotUrl)
+            .then((objectUrl) => {
+                downloadBtn.disabled = !objectUrl;
+                downloadBtn.addEventListener("click", () => {
+                    downloadAuthenticatedMedia(annotImg, `annotated-${data.analysis_id || "policy"}.jpg`);
+                });
+            })
+            .catch((err) => {
+                console.warn("Failed to load annotated image:", err);
+                annotCard.append(makeElement("p", "muted-copy", `Could not load the protected annotated image: ${err.message}`));
+            });
+        annotCard.append(downloadBtn);
+    } else {
+        annotCard.append(makeElement("p", "muted-copy", "Annotated image preview unavailable."));
+    }
+
+    imgGrid.append(origCard, annotCard);
+
+    // 3. Vision Detections & Safety Rules
+    const visionSection = document.createElement("div");
+    visionSection.append(
+        makeElement("p", "kicker", "COMPUTER VISION DETECTIONS"),
+        makeElement("h3", "", `Model Detections (${(data.detections || []).length})`)
+    );
+
+    const detectionsList = makeElement("ul", "policy-detections-list");
+    if ((data.detections || []).length) {
+        data.detections.forEach((det) => {
+            const conf = Number(det.confidence);
+            const confStr = Number.isFinite(conf) ? `${(conf * 100).toFixed(1)}%` : "conf. N/A";
+            const isNegative = det.class_name && det.class_name.startsWith("no_");
+            const pill = makeElement("li", isNegative ? "detection-pill pill-violation" : "detection-pill", `${det.class_name || "Unknown"}: ${confStr}`);
+            detectionsList.append(pill);
+        });
+    } else {
+        detectionsList.append(makeElement("li", "muted-copy", "No PPE or person classes detected in this image."));
+    }
+    visionSection.append(detectionsList);
+
+    // Person-wise safety assessments
+    const assessment = data.safety_assessment || {};
+    const people = Array.isArray(assessment.person_assessments) ? assessment.person_assessments : [];
+    const configuredItems = data.configured_required_items || assessment.configured_required_items || assessment.required_items || [];
+    const configuredItemsStr = Array.isArray(configuredItems) && configuredItems.length ? configuredItems.join(", ") : "not available";
+    const scoreLabel = data.score_label || assessment.score_label || "Configured PPE Assessment Score";
+
+    const peopleHeader = makeElement("h3", "", `Person-Wise Assessment (${people.length})`);
+    peopleHeader.style.marginTop = "20px";
+    visionSection.append(peopleHeader);
+
+    const scoringNotice = makeElement(
+        "div",
+        "policy-scoring-notice",
+        `Assessment Scope: Evaluated exclusively against configured required PPE items (${configuredItemsStr}). A score of 100% indicates that all currently configured items had sufficient positive visual evidence in the image; it does not mean that every workplace or regulatory policy requirement was satisfied.`
+    );
+    scoringNotice.style.background = "rgba(45, 127, 249, 0.08)";
+    scoringNotice.style.border = "1px solid rgba(45, 127, 249, 0.25)";
+    scoringNotice.style.borderRadius = "6px";
+    scoringNotice.style.padding = "10px 14px";
+    scoringNotice.style.margin = "10px 0 16px 0";
+    scoringNotice.style.fontSize = "0.85rem";
+    scoringNotice.style.color = "var(--text-secondary, #94a3b8)";
+    scoringNotice.style.lineHeight = "1.4";
+    visionSection.append(scoringNotice);
+
+    if (people.length) {
+        const personGrid = makeElement("div", "person-safety-list");
+        people.forEach((person) => {
+            const card = makeElement("article", "person-safety-card");
+            const cardHeader = document.createElement("div");
+            cardHeader.style.display = "flex";
+            cardHeader.style.justifyContent = "space-between";
+            cardHeader.style.alignItems = "center";
+            cardHeader.style.marginBottom = "8px";
+
+            const pId = makeElement("strong", "", person.person_id || "Person");
+            const rawRisk = person.risk_level || "insufficient_data";
+            const riskLabel = rawRisk === "insufficient_data" ? "Insufficient Evidence" : `${rawRisk} Risk`;
+            const riskBadge = makeElement("span", `risk-tag risk-${rawRisk}`, riskLabel);
+            cardHeader.append(pId, riskBadge);
+
+            const personConfiguredItems = person.configured_items || configuredItems;
+            const personItemsStr = Array.isArray(personConfiguredItems) && personConfiguredItems.length
+                ? personConfiguredItems.join(", ")
+                : configuredItemsStr;
+
+            const scoreText = Number.isFinite(person.safety_score)
+                ? `${scoreLabel}: ${Number(person.safety_score).toFixed(1)}% (Assessed items: ${personItemsStr})`
+                : `${scoreLabel}: Insufficient Data (Not Scored — requires unambiguous evidence for: ${personItemsStr})`;
+            const scoreP = makeElement("p", "muted-copy", scoreText);
+            scoreP.style.fontWeight = "600";
+            scoreP.style.color = Number.isFinite(person.safety_score) ? "var(--text-primary, #e2e8f0)" : "var(--text-muted, #64748b)";
+
+            const itemsList = document.createElement("ul");
+            (person.assessed_items || []).forEach((item) => {
+                const li = document.createElement("li");
+                let statusLabel = item.status;
+                if (item.status === "present") statusLabel = "Present (Confirmed detection)";
+                else if (item.status === "missing") statusLabel = "Missing (Explicit no-PPE detection)";
+                else if (item.status === "insufficient_evidence") statusLabel = "Insufficient Evidence (Absence is not a violation)";
+                else if (item.status === "conflicting_evidence") statusLabel = "Conflicting Evidence";
+
+                li.append(makeElement("strong", "", `${item.item}: ${statusLabel}`));
+                if (item.reason) li.append(makeElement("span", "", item.reason));
+                itemsList.append(li);
+            });
+
+            card.append(cardHeader, scoreP, itemsList);
+            personGrid.append(card);
+        });
+        visionSection.append(personGrid);
+    } else {
+        visionSection.append(makeElement("p", "muted-copy", assessment.message || "No individual person detections met the confidence threshold."));
+    }
+
+    const violationSection = document.createElement("section");
+    violationSection.className = "person-violations";
+    const violationDetails = Array.isArray(assessment.violation_details) ? assessment.violation_details : [];
+    violationSection.append(
+        makeElement("h3", "", `Explicit Violation Details (${violationDetails.length})`)
+    );
+    if (violationDetails.length) {
+        const violationList = document.createElement("ul");
+        violationDetails.forEach((violation) => {
+            const confidence = Number(violation.confidence);
+            const confidenceLabel = Number.isFinite(confidence)
+                ? `${(confidence * 100).toFixed(1)}%`
+                : "confidence unavailable";
+            const item = document.createElement("li");
+            item.append(makeElement(
+                "strong",
+                "",
+                `${violation.person_id || "Person"} · ${violation.class_name || "Explicit negative PPE detection"}`
+            ));
+            item.append(makeElement(
+                "span",
+                "",
+                `${violation.item || "PPE item"} marked missing by explicit model signal · ${confidenceLabel}`
+            ));
+            violationList.append(item);
+        });
+        violationSection.append(violationList);
+    } else {
+        violationSection.append(makeElement(
+            "p",
+            "muted-copy",
+            "No explicit negative PPE detections were associated with a person. This does not establish overall workplace compliance."
+        ));
+    }
+    visionSection.append(violationSection);
+
+    // 4. Generated Policy-Aware Answer
+    const answerSection = document.createElement("div");
+    answerSection.append(
+        makeElement("p", "kicker", "AI SAFETY POLICY SYNTHESIS"),
+        makeElement("h3", "", "Policy-Aware Reasoning & Corrective Actions")
+    );
+
+    const answerBox = makeElement("div", "policy-answer-box");
+    const rawAnswer = data.generated_answer || data.answer || "No synthesis generated.";
+
+    const lines = rawAnswer.split("\n");
+    let currentSection = null;
+
+    lines.forEach((line) => {
+        const trimmed = line.trim();
+        if (trimmed.startsWith("###") || trimmed.startsWith("##") || (trimmed.startsWith("#") && !trimmed.startsWith("# "))) {
+            const headingText = trimmed.replace(/^#+\s*/, "");
+            currentSection = document.createElement("div");
+            currentSection.className = "policy-answer-section";
+            currentSection.append(makeElement("h3", "", headingText));
+            answerBox.append(currentSection);
+        } else if (trimmed.length > 0) {
+            const p = makeElement("p", "", trimmed);
+            if (currentSection) {
+                currentSection.append(p);
+            } else {
+                answerBox.append(p);
+            }
+        }
+    });
+    answerSection.append(answerBox);
+
+    // 5. Zone classification and retrieved policy sources
+    const sourcesSection = document.createElement("div");
+    const sources = data.retrieved_sources || data.sources || [];
+    const zoneEvaluation = data.zone_relevance || {};
+    const sourceClass = (source) => source.zone_relevance === "exact_zone_match"
+        ? "zone_match"
+        : (source.zone_relevance || "zone_not_specified");
+    const confirmedCount = sources.filter((source) => sourceClass(source) === "zone_match").length;
+    const mismatchCount = sources.filter((source) => sourceClass(source) === "zone_mismatch").length;
+    const unspecifiedCount = sources.filter((source) => sourceClass(source) === "zone_not_specified").length;
+    const zonePanel = makeElement("section", "zone-relevance-panel");
+    zonePanel.append(
+        makeElement("p", "kicker", "ZONE POLICY RELEVANCE"),
+        makeElement("h3", "", `Overall: ${(zoneEvaluation.classification || data.zone_policy_relevance || "zone_not_specified").replaceAll("_", " ")}`),
+        makeElement("p", "muted-copy", zoneEvaluation.summary || "Zone applicability was not established.")
+    );
+    const zoneCounts = makeElement("div", "policy-badge-row");
+    zoneCounts.append(
+        makeElement("span", "zone-class-badge zone-match", `Confirmed zone match · ${confirmedCount}`),
+        makeElement("span", "zone-class-badge zone-mismatch", `Different zone · ${mismatchCount}`),
+        makeElement("span", "zone-class-badge zone-unspecified", `Zone unspecified · ${unspecifiedCount}`)
+    );
+    zonePanel.append(zoneCounts);
+    sourcesSection.append(
+        makeElement("p", "kicker", "DOCUMENT INTELLIGENCE SOURCES"),
+        makeElement("h3", "", `Retrieved Policy References (${sources.length})`)
+    );
+
+    if (sources.length) {
+        const sourcesGrid = makeElement("div", "policy-sources-grid");
+        sources.forEach((src) => {
+            const card = makeElement("div", "source-card");
+            card.append(makeElement("strong", "", src.filename || "Unknown document"));
+            const classification = sourceClass(src);
+            const labels = {
+                zone_match: "Confirmed zone match",
+                zone_mismatch: "Different zone · not confirmed here",
+                zone_not_specified: "Zone not specified · unverified",
+            };
+            card.append(makeElement(
+                "span",
+                `zone-class-badge ${classification === "zone_match" ? "zone-match" : classification === "zone_mismatch" ? "zone-mismatch" : "zone-unspecified"}`,
+                labels[classification] || labels.zone_not_specified
+            ));
+
+            const metaParts = [];
+            if (src.page !== null && src.page !== undefined && String(src.page).trim()) {
+                metaParts.push(`Page: ${src.page}`);
+            }
+            if (src.section_heading) {
+                metaParts.push(`Section: ${src.section_heading}`);
+            }
+            if (metaParts.length) {
+                card.append(makeElement("span", "source-meta", metaParts.join(" · ")));
+            }
+
+            const sim = Number(src.similarity);
+            const simStr = Number.isFinite(sim) ? `Relevance: ${(sim * 100).toFixed(1)}%` : "Relevance: N/A";
+            card.append(makeElement("span", "similarity-badge", simStr));
+            sourcesGrid.append(card);
+        });
+        sourcesSection.append(zonePanel, sourcesGrid);
+    } else {
+        zonePanel.append(makeElement("p", "muted-copy", "No retrieved sources can be confirmed or mismatched for a specific zone."));
+        sourcesSection.append(zonePanel);
+        const emptySources = makeElement("div", "panel");
+        emptySources.style.padding = "16px";
+        emptySources.style.background = "#fafcff";
+        emptySources.append(
+            makeElement("strong", "", "No Policy Documents Retrieved"),
+            makeElement("p", "muted-copy", "No matching safety policies were found in the knowledge base for this query and repository scope. The AI reasoning reflects this absence.")
+        );
+        sourcesSection.append(emptySources);
+    }
+
+    container.append(headerDiv, imgGrid, visionSection, answerSection, sourcesSection);
+}
+
+async function initVisualPolicyPage() {
+    const fileInput = document.getElementById("policyFileInput");
+    const dropzone = document.getElementById("policyDropzone");
+    const chooseBtn = document.getElementById("policyChooseBtn");
+    const clearBtn = document.getElementById("policyClearBtn");
+    const analyzeBtn = document.getElementById("policyAnalyzeBtn");
+    const uploadPrompt = document.getElementById("policyUploadPrompt");
+    const fileInfo = document.getElementById("policyFileInfo");
+    const fileName = document.getElementById("policyFileName");
+    const fileSize = document.getElementById("policyFileSize");
+    const imagePreview = document.getElementById("policyImagePreview");
+    const zoneInput = document.getElementById("policyZone");
+    const questionInput = document.getElementById("policyQuestion");
+    const topKInput = document.getElementById("policyTopK");
+    const repoSelect = document.getElementById("policyRepository");
+    const catSelect = document.getElementById("policyCategory");
+    const progressWrap = document.getElementById("policyProgressWrap");
+    const progressLabel = document.getElementById("policyProgressLabel");
+    const message = document.getElementById("policyMessage");
+    const resultsPanel = document.getElementById("policyResults");
+
+    let policySelectedFile = null;
+    let policyPreviewUrl = null;
+    let policySubmitting = false;
+
+    try {
+        const repoResp = await requestJson("/api/repositories");
+        const repos = repoResp.repositories || [];
+        repos.forEach((repo) => {
+            const opt = document.createElement("option");
+            opt.value = repo.repository_id;
+            opt.textContent = repo.name;
+            repoSelect.append(opt);
+        });
+    } catch (err) {
+        console.warn("Could not load repositories:", err);
+    }
+
+    function releasePreview() {
+        if (policyPreviewUrl) URL.revokeObjectURL(policyPreviewUrl);
+        policyPreviewUrl = null;
+    }
+
+    function resetForm() {
+        policySelectedFile = null;
+        if (fileInput) fileInput.value = "";
+        releasePreview();
+        if (fileInfo) fileInfo.hidden = true;
+        if (uploadPrompt) uploadPrompt.hidden = false;
+        if (imagePreview) {
+            imagePreview.hidden = true;
+            imagePreview.removeAttribute("src");
+        }
+        if (analyzeBtn) analyzeBtn.disabled = true;
+        if (progressWrap) {
+            progressWrap.hidden = true;
+            progressWrap.classList.remove("loading");
+        }
+        setNotice(message, "");
+        if (resultsPanel) {
+            resultsPanel.hidden = true;
+            resultsPanel.replaceChildren();
+        }
+    }
+
+    function handleFile(file) {
+        if (!file || policySubmitting) return;
+        setNotice(message, "");
+        if (resultsPanel) {
+            resultsPanel.hidden = true;
+            resultsPanel.replaceChildren();
+        }
+        const ext = file.name.split(".").pop().toLowerCase();
+
+        if (VIDEO_EXTENSIONS.has(ext) || (file.type && file.type.startsWith("video/"))) {
+            resetForm();
+            setNotice(message, "Video files are not supported for visual policy analysis. Please upload an image (JPG, PNG, WEBP).", true);
+            return;
+        }
+
+        if (!IMAGE_EXTENSIONS.has(ext)) {
+            resetForm();
+            setNotice(message, "Unsupported file format. Please upload a JPG, JPEG, PNG, or WEBP image.", true);
+            return;
+        }
+
+        if (file.size === 0) {
+            resetForm();
+            setNotice(message, "The selected file is empty.", true);
+            return;
+        }
+
+        if (file.size > MAX_FILE_SIZE) {
+            resetForm();
+            setNotice(message, "File size exceeds the 50 MB limit.", true);
+            return;
+        }
+
+        releasePreview();
+        policySelectedFile = file;
+        policyPreviewUrl = URL.createObjectURL(file);
+
+        if (uploadPrompt) uploadPrompt.hidden = true;
+        if (fileInfo) fileInfo.hidden = false;
+        if (fileName) fileName.textContent = file.name;
+        if (fileSize) fileSize.textContent = formatSize(file.size);
+        if (imagePreview) {
+            imagePreview.src = policyPreviewUrl;
+            imagePreview.hidden = false;
+        }
+        if (analyzeBtn) analyzeBtn.disabled = false;
+    }
+
+    chooseBtn?.addEventListener("click", () => {
+        if (!policySubmitting) fileInput?.click();
+    });
+
+    fileInput?.addEventListener("change", () => {
+        if (fileInput.files.length) handleFile(fileInput.files[0]);
+    });
+
+    clearBtn?.addEventListener("click", () => {
+        resetForm();
+        if (zoneInput) zoneInput.value = "";
+        if (questionInput) questionInput.value = "";
+        if (topKInput) topKInput.value = "5";
+        if (repoSelect) repoSelect.value = "";
+        if (catSelect) catSelect.value = "";
+    });
+
+    dropzone?.addEventListener("click", (e) => {
+        if (e.target.closest("button, input") || policySubmitting) return;
+        fileInput?.click();
+    });
+
+    dropzone?.addEventListener("keydown", (event) => {
+        if ((event.key === "Enter" || event.key === " ") && !policySubmitting) {
+            event.preventDefault();
+            fileInput?.click();
+        }
+    });
+
+    dropzone?.addEventListener("dragover", (e) => {
+        e.preventDefault();
+        dropzone.classList.add("drag-over");
+    });
+
+    dropzone?.addEventListener("dragleave", () => {
+        dropzone.classList.remove("drag-over");
+    });
+
+    dropzone?.addEventListener("drop", (e) => {
+        e.preventDefault();
+        dropzone.classList.remove("drag-over");
+        if (e.dataTransfer?.files?.length) handleFile(e.dataTransfer.files[0]);
+    });
+
+    document.getElementById("policyForm")?.addEventListener("submit", async (e) => {
+        e.preventDefault();
+        if (!policySelectedFile || policySubmitting) return;
+
+        const topKVal = parseInt(topKInput?.value, 10);
+        if (Number.isNaN(topKVal) || topKVal < 1 || topKVal > 10) {
+            setNotice(message, "Top K must be an integer between 1 and 10.", true);
+            return;
+        }
+
+        policySubmitting = true;
+        if (analyzeBtn) analyzeBtn.disabled = true;
+        if (clearBtn) clearBtn.disabled = true;
+        if (chooseBtn) chooseBtn.disabled = true;
+        if (progressWrap) {
+            progressWrap.hidden = false;
+            progressWrap.classList.add("loading");
+        }
+        if (progressLabel) progressLabel.textContent = "Analyzing image with YOLOv8 & retrieving matching safety policies...";
+        setNotice(message, "");
+        if (resultsPanel) {
+            resultsPanel.hidden = true;
+            resultsPanel.replaceChildren();
+        }
+
+        const formData = new FormData();
+        formData.append("file", policySelectedFile);
+        if (zoneInput?.value?.trim()) formData.append("zone", zoneInput.value.trim());
+        if (questionInput?.value?.trim()) formData.append("question", questionInput.value.trim());
+        formData.append("top_k", topKVal);
+        if (repoSelect?.value) formData.append("repository_id", repoSelect.value);
+        if (catSelect?.value) formData.append("category", catSelect.value);
+
+        try {
+            const data = await requestJson("/api/analyze-with-policy", {
+                method: "POST",
+                body: formData,
+            });
+            if (data.generation_status === "failed") {
+                const error = new Error(data.detail || "AI generation failed. No completed analysis was returned.");
+                error.status = 502;
+                throw error;
+            }
+
+            if (resultsPanel) {
+                renderPolicyResults(data, resultsPanel, policyPreviewUrl);
+                resultsPanel.hidden = false;
+                resultsPanel.scrollIntoView({ behavior: "smooth", block: "start" });
+            }
+            notifyAnalyticsUpdated();
+        } catch (err) {
+            setNotice(message, policyRequestErrorMessage(err), true);
+        } finally {
+            policySubmitting = false;
+            if (progressWrap) {
+                progressWrap.hidden = true;
+                progressWrap.classList.remove("loading");
+            }
+            if (analyzeBtn) analyzeBtn.disabled = !policySelectedFile;
+            if (clearBtn) clearBtn.disabled = false;
+            if (chooseBtn) chooseBtn.disabled = false;
+        }
+    });
+}
+
 async function startApplication() {
     await VigilantAuth.init();
     await VigilantAuth.requireAuth();
@@ -1413,6 +1960,7 @@ async function startApplication() {
     if (pageName === "analytics") initAnalyticsPage();
     if (pageName === "analysis-detail") initAnalysisDetailPage();
     if (pageName === "settings") initSettingsPage();
+    if (pageName === "visual-policy") initVisualPolicyPage();
 }
 
 startApplication().catch((error) => {

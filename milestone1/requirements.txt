@@ -13,3 +13,5 @@ python-docx
 sentence-transformers
 chromadb
 pytest
+groq
+python-dotenv

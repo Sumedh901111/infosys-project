@@ -125,11 +125,14 @@ def evaluate_safety(detections: list[dict], media_type: str) -> dict:
     result = {
         "status": "completed",
         "rules_configured": True,
+        "score_label": "Configured PPE Assessment Score",
+        "configured_required_items": list(config["required_items"]),
         "required_items": config["required_items"],
         "weights": config["weights"],
         "ppe_confidence_threshold": config["ppe_confidence_threshold"],
         "person_confidence_threshold": config["person_confidence_threshold"],
         "score_formula": "100 * sum(weight for present required items) / sum(weight for all required items); score is withheld unless every item has unambiguous evidence",
+        "score_interpretation": "A score of 100% indicates that all currently configured required PPE items had unambiguous positive visual detections. It does not mean that every workplace or regulatory policy requirement was satisfied.",
         "risk_bands": {"low": "90-100", "moderate": "70-89.99", "high": "0-69.99"},
         "person_assessments": [],
         "violation_details": [],
@@ -321,13 +324,20 @@ def evaluate_safety(detections: list[dict], media_type: str) -> dict:
             "person_bbox_xyxy": person["bbox_xyxy"],
             "person_confidence": person["confidence"],
             "status": assessment_status,
+            "score_label": "Configured PPE Assessment Score",
             "safety_score": score,
+            "configured_items": list(config["required_items"]),
             "risk_level": risk_level,
             "assessed_items": assessed_items,
             "score_basis": "Image-local person index only; no identity tracking is performed.",
+            "score_interpretation": (
+                "A score of 100% indicates that all currently configured required PPE items had "
+                "sufficient positive visual evidence, not that every workplace or regulatory policy requirement was satisfied."
+            ),
         })
 
     result["message"] = (
-        "Rule evaluation completed. A score is omitted for people with any required item lacking unambiguous evidence."
+        "Rule evaluation completed. A score is omitted for people with any required item lacking unambiguous evidence. "
+        "A 100% score indicates all configured required items had sufficient positive evidence, not full policy satisfaction."
     )
     return result

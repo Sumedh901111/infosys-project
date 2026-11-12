@@ -18,6 +18,7 @@ def api_module(monkeypatch):
     monkeypatch.setattr(database, "initialize_database", lambda: None)
     monkeypatch.setattr(vector_store, "is_ready", lambda: True)
     api = importlib.import_module("backend.main")
+    monkeypatch.setattr(api, "is_ready", lambda: True)
     monkeypatch.setattr(api, "ensure_vector_store_ready", lambda: None)
     return api
 

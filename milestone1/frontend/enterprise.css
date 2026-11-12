@@ -298,6 +298,60 @@ body.login-page { background: #f3f6fa !important; color: var(--text) !important;
 .login-loading { color: var(--muted) !important; }
 .login-spinner { border-color: #d7e0e9 !important; border-top-color: var(--blue) !important; }
 
+/* Visual Policy Analysis (Milestone 3) */
+.visual-policy-layout { display: grid; gap: 20px; }
+.policy-card { background: #fff !important; border: 1px solid var(--border) !important; border-radius: 6px !important; padding: 22px; box-shadow: 0 4px 16px rgba(18, 43, 70, 0.04); }
+.policy-form-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 14px; margin-top: 16px; }
+.policy-form-grid label { display: grid; gap: 5px; font-size: 11px; font-weight: 600; color: var(--navy); }
+.policy-form-grid input, .policy-form-grid select {
+    min-height: 40px; padding: 0.55rem 0.75rem; border: 1px solid var(--border); border-radius: 4px; background: #fff; color: var(--text);
+}
+.policy-form-grid input:focus, .policy-form-grid select:focus {
+    border-color: var(--blue); outline: 2px solid rgba(31, 100, 163, 0.15);
+}
+.policy-form-full { grid-column: 1 / -1; }
+.policy-actions { display: flex; align-items: center; gap: 10px; margin-top: 20px; flex-wrap: wrap; }
+.policy-results-container { display: grid; gap: 24px; margin-top: 10px; }
+.policy-results-header { display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 12px; padding-bottom: 14px; border-bottom: 1px solid var(--border); }
+.policy-badge-row { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
+.policy-badge { display: inline-flex; align-items: center; gap: 4px; padding: 3px 9px; border-radius: 4px; font-size: 11px; font-weight: 600; background: #eaf2fa; color: var(--navy); border: 1px solid #d6e5f4; }
+.image-compare-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(320px, 1fr)); gap: 16px; margin-top: 14px; }
+.image-compare-card { display: grid; gap: 8px; border: 1px solid var(--border); border-radius: 6px; padding: 12px; background: #fafcff; }
+.image-compare-card header { display: flex; justify-content: space-between; align-items: center; }
+.image-compare-card h4 { margin: 0; font-size: 12px; font-weight: 700; color: var(--navy); text-transform: uppercase; letter-spacing: 0.5px; }
+.image-compare-card img { width: 100%; max-height: 380px; object-fit: contain; border-radius: 4px; background: #0a1116; }
+.policy-detections-list { display: flex; flex-wrap: wrap; gap: 8px; margin: 10px 0 0; padding: 0; list-style: none; }
+.detection-pill { display: inline-flex; align-items: center; gap: 6px; padding: 4px 10px; border-radius: 4px; font-size: 11px; font-weight: 600; background: #f0f4f8; border: 1px solid var(--border); color: var(--navy); }
+.detection-pill.pill-negative { background: #fff8eb; border-color: #ecdcbf; color: #875b1d; }
+.zone-relevance-panel { display: grid; gap: 8px; margin: 16px 0 8px; padding: 16px; border: 1px solid var(--border); border-radius: 5px; background: #f8fafc; }
+.zone-relevance-panel h3 { margin: 0; color: var(--navy); font-size: 14px; text-transform: capitalize; }
+.zone-relevance-panel p { margin: 0; }
+.zone-class-badge { display: inline-flex; align-items: center; width: fit-content; padding: 4px 9px; border: 1px solid var(--border); border-radius: 4px; font-size: 10px; font-weight: 700; }
+.zone-class-badge.zone-match { border-color: #c9e2d8; background: #eff8f3; color: #24644d; }
+.zone-class-badge.zone-mismatch { border-color: #ecdcbf; background: #fff8eb; color: #87530c; }
+.zone-class-badge.zone-unspecified { border-color: #d5e0eb; background: #f3f6fa; color: #53647a; }
+.policy-results-container .person-violations { margin-top: 18px; padding: 14px; border: 1px solid var(--border); border-radius: 5px; background: #fff; }
+.policy-results-container .person-violations h3 { margin: 0 0 9px; color: var(--navy); font-size: 14px; }
+.policy-results-container .person-violations ul { display: grid; gap: 8px; margin: 0; padding-left: 20px; }
+.policy-results-container .person-violations li { color: var(--text); font-size: 12px; }
+.policy-results-container .person-violations li strong, .policy-results-container .person-violations li span { display: block; }
+.policy-results-container .person-violations li strong { color: var(--red); }
+.policy-answer-box { background: #fafcff; border: 1px solid #dbe6f2; border-left: 4px solid var(--blue); border-radius: 6px; padding: 20px; line-height: 1.6; }
+.policy-answer-box h3 { margin: 18px 0 6px; font-size: 14px; font-weight: 750; color: var(--navy); }
+.policy-answer-box h3:first-child { margin-top: 0; }
+.policy-answer-box p { margin: 6px 0 12px; color: #2d3e52; font-size: 13px; }
+.policy-sources-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(280px, 1fr)); gap: 12px; margin-top: 12px; }
+.source-card { padding: 14px; border: 1px solid var(--border); border-radius: 5px; background: #fff; display: grid; gap: 6px; transition: transform 0.15s, box-shadow 0.15s; }
+.source-card:hover { transform: translateY(-1px); box-shadow: 0 4px 12px rgba(0,0,0,0.06); }
+.source-card strong { font-size: 13px; color: var(--navy); word-break: break-word; }
+.source-card .source-meta { font-size: 11px; color: var(--muted); }
+.source-card .similarity-badge { align-self: start; display: inline-block; padding: 2px 8px; border-radius: 3px; font-size: 10px; font-weight: 700; background: #e8f5f1; color: var(--green); }
+.risk-tag { display: inline-block; padding: 2px 8px; border-radius: 3px; font-size: 11px; font-weight: 700; text-transform: uppercase; }
+.risk-tag.risk-low { background: #e8f5f1; color: var(--green); }
+.risk-tag.risk-moderate { background: #fef4e8; color: var(--amber); }
+.risk-tag.risk-high { background: #fdf2f2; color: var(--red); }
+.risk-tag.risk-insufficient_data, .risk-tag.risk-insufficient { background: #f1f5f9; color: var(--muted); }
+
 @media (max-width: 1050px) {
     .app-shell { grid-template-columns: 220px minmax(0,1fr); }
     .metric-grid.analytics-summary-grid { grid-template-columns: repeat(3,minmax(0,1fr)); }
@@ -323,6 +377,9 @@ body.login-page { background: #f3f6fa !important; color: var(--text) !important;
     .analytics-chart-grid > .chart-panel:nth-child(5) { grid-column: auto; }
 }
 @media (max-width: 560px) {
+    .policy-card { padding: 15px; }
+    .image-compare-grid, .policy-sources-grid { grid-template-columns: minmax(0, 1fr); }
+    .image-compare-card img { max-height: 280px; }
     .page-main { padding: 0 12px 20px; }
     .topbar-user-copy { display: none; }
     .page-head { align-items: flex-start; flex-direction: column; gap: 10px; margin-bottom: 18px; }

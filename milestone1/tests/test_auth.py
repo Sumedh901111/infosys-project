@@ -209,6 +209,53 @@ def test_auth_status_verify_and_private_api_authentication(monkeypatch, api_clie
     private_response = client.get("/api/results")
     assert private_response.status_code == 401
 
+    monkeypatch.setattr(api, "total_chunks", lambda owner_uid: 0)
+    ask_response = client.post(
+        "/api/knowledge/ask",
+        headers={"Authorization": "Bearer test-id-token"},
+        json={"query": "What does the safety policy require?"},
+    )
+    assert ask_response.status_code == 200
+    assert ask_response.json()["answer"] == "No indexed documents are available."
+
+
+def test_openapi_exposes_firebase_bearer_for_protected_operations(api_client):
+    _api, client = api_client
+
+    assert client.get("/api/health").status_code == 200
+    unauthenticated_ask = client.post(
+        "/api/knowledge/ask",
+        json={"query": "What does the safety policy require?"},
+    )
+    assert unauthenticated_ask.status_code == 401
+
+    docs_response = client.get("/docs")
+    assert docs_response.status_code == 200
+    assert "swagger-ui" in docs_response.text
+
+    schema_response = client.get("/openapi.json")
+    assert schema_response.status_code == 200
+    schema = schema_response.json()
+    assert schema["components"]["securitySchemes"]["FirebaseBearer"] == {
+        "type": "http",
+        "scheme": "bearer",
+        "bearerFormat": "JWT",
+        "description": "Paste a Firebase ID token; Swagger UI adds the Bearer prefix.",
+    }
+
+    operations = schema["paths"]
+    assert "security" not in operations["/api/health"]["get"]
+    assert "security" not in operations["/api/auth/status"]["get"]
+    assert operations["/api/auth/verify"]["post"]["security"] == [
+        {"FirebaseBearer": []}
+    ]
+    assert operations["/api/knowledge/ask"]["post"]["security"] == [
+        {"FirebaseBearer": []}
+    ]
+    assert operations["/api/analyze-with-policy"]["post"]["security"] == [
+        {"FirebaseBearer": []}
+    ]
+
 
 def test_document_upload_response_does_not_expose_filesystem_path(monkeypatch, api_client):
     api, client = api_client
@@ -218,7 +265,7 @@ def test_document_upload_response_does_not_expose_filesystem_path(monkeypatch, a
     monkeypatch.setattr(auth, "_init_firebase", lambda: None)
     monkeypatch.setattr(firebase_auth, "verify_id_token", lambda token, app: claims)
 
-    async def fake_upload(_file, owner_uid):
+    async def fake_upload(_file, owner_uid, **_kwargs):
         assert owner_uid == "admin-uid"
         return {
             "stored_name": "opaque-document-id.txt",

@@ -1,6 +1,8 @@
 from __future__ import annotations
 
 import logging
+import re
+from difflib import SequenceMatcher
 from pathlib import Path
 from typing import Any
 
@@ -173,7 +175,7 @@ def search(
     if total == 0:
         return []
 
-    effective_k = min(max(top_k, 1), total)
+    effective_k = total
     query_options = {
         "query_embeddings": [query_embedding],
         "n_results": effective_k,
@@ -205,7 +207,61 @@ def search(
             "distance": round(distance, 4),
             **meta,
         })
-    return hits
+    return _deduplicate_hits(hits, max_results=max(top_k, 1))
+
+
+def _normalize_chunk_text(text: str) -> str:
+    """Normalize case, whitespace, and punctuation for content comparison."""
+    return " ".join(re.findall(r"[a-z0-9]+", str(text).casefold()))
+
+
+def _near_duplicate(left: str, right: str) -> bool:
+    # Require substantial content and a very high textual ratio to avoid
+    # collapsing distinct policies that share only a short boilerplate phrase.
+    if min(len(left), len(right)) < 100:
+        return False
+    return SequenceMatcher(None, left, right, autojunk=False).ratio() >= 0.93
+
+
+def _deduplicate_hits(
+    hits: list[dict[str, Any]], max_results: int | None = None
+) -> list[dict[str, Any]]:
+    """Collapse exact and near-identical chunks, retaining the strongest hit."""
+    ranked = sorted(hits, key=lambda item: float(item.get("similarity") or 0), reverse=True)
+    unique: list[dict[str, Any]] = []
+    normalized: list[str] = []
+    for hit in ranked:
+        text_key = _normalize_chunk_text(hit.get("text", ""))
+        if not text_key:
+            continue
+        duplicate_index = next(
+            (
+                index for index, existing_text in enumerate(normalized)
+                if text_key == existing_text or _near_duplicate(text_key, existing_text)
+            ),
+            None,
+        )
+        if duplicate_index is None:
+            unique.append(dict(hit))
+            normalized.append(text_key)
+            if max_results is not None and len(unique) >= max_results:
+                break
+            continue
+
+        # Ranked order means the retained record has the highest similarity.
+        existing = unique[duplicate_index]
+        sources = list(existing.get("duplicate_sources", []))
+        source = {
+            key: hit.get(key)
+            for key in ("chunk_id", "stored_name", "original_filename", "filename", "page", "section_heading")
+            if hit.get(key) not in (None, "")
+        }
+        if source and source not in sources:
+            sources.append(source)
+        if sources:
+            existing["duplicate_sources"] = sources
+
+    return unique
 
 
 def total_chunks(owner_uid: str | None = None) -> int:

@@ -8,10 +8,12 @@ from typing import Literal
 from uuid import uuid4
 
 from fastapi import FastAPI, File, Form, HTTPException, Query, Request, Response, UploadFile
+from fastapi.openapi.utils import get_openapi
 from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 from starlette.concurrency import run_in_threadpool
+from backend.rag.generator import MODEL_NAME, generate_answer, generate_visual_policy_answer
 
 from backend.database import (
     analytics_summary,
@@ -65,6 +67,44 @@ from backend.services.safety_rules import (
 
 app = FastAPI(title="VigilantAI Workplace Safety")
 
+_OPENAPI_PUBLIC_PATHS = {"/api/health", "/health", "/api/auth/status"}
+_OPENAPI_HTTP_METHODS = {"get", "post", "put", "patch", "delete", "options", "head"}
+
+
+def custom_openapi():
+    if app.openapi_schema:
+        return app.openapi_schema
+
+    schema = get_openapi(
+        title=app.title,
+        version=app.version,
+        routes=app.routes,
+    )
+    schema.setdefault("components", {}).setdefault("securitySchemes", {})[
+        "FirebaseBearer"
+    ] = {
+        "type": "http",
+        "scheme": "bearer",
+        "bearerFormat": "JWT",
+        "description": "Paste a Firebase ID token; Swagger UI adds the Bearer prefix.",
+    }
+
+    for path, path_item in schema.get("paths", {}).items():
+        protected = (
+            path.startswith("/api/") and path not in _OPENAPI_PUBLIC_PATHS
+        ) or path == "/upload"
+        if not protected:
+            continue
+        for method, operation in path_item.items():
+            if method.lower() in _OPENAPI_HTTP_METHODS:
+                operation["security"] = [{"FirebaseBearer": []}]
+
+    app.openapi_schema = schema
+    return app.openapi_schema
+
+
+app.openapi = custom_openapi
+
 BASE_DIR = Path(__file__).resolve().parent.parent
 FRONTEND_DIR = BASE_DIR / "frontend"
 UPLOAD_DIR = BASE_DIR / "uploads"
@@ -83,6 +123,12 @@ class SemanticSearchRequest(BaseModel):
     query: str = Field(..., min_length=1, max_length=2000)
     top_k: int = Field(default=8, ge=1, le=50)
     mode: Literal["semantic", "keyword"] = "semantic"
+    repository_id: str | None = None
+    category: str | None = None
+
+class RAGAskRequest(BaseModel):
+    query: str = Field(..., min_length=1, max_length=2000)
+    top_k: int = Field(default=5, ge=1, le=10)
     repository_id: str | None = None
     category: str | None = None
 
@@ -122,6 +168,8 @@ async def prevent_frontend_cache(request: Request, call_next):
         "/analysis-detail",
         "/documents",
         "/knowledge",
+        "/visual-policy",
+        "/visual-policy.html",
         "/style.css",
         "/app.js",
     } or path.startswith("/analysis/"):
@@ -298,7 +346,392 @@ async def analyze_media(request: Request, file: UploadFile = File(...)):
     }
 
 
+DEFAULT_POLICY_QUESTION = "Analyze this workplace image for PPE compliance and safety policy adherence."
+
+
+@app.post("/api/analyze-with-policy")
+async def analyze_with_policy(
+    request: Request,
+    file: UploadFile = File(...),
+    zone: str | None = Form(None),
+    question: str | None = Form(None),
+    top_k: int = Form(5),
+    repository_id: str | None = Form(None),
+    category: str | None = Form(None),
+):
+    if top_k < 1 or top_k > 10:
+        raise HTTPException(status_code=400, detail="top_k must be between 1 and 10.")
+
+    clean_zone = zone.strip() if zone and zone.strip() else None
+    clean_repo_id = repository_id.strip() if repository_id and repository_id.strip() else None
+    clean_category = None
+    if category and category.strip():
+        try:
+            clean_category = normalize_category(category)
+        except ValueError as error:
+            raise HTTPException(status_code=400, detail=str(error)) from error
+
+    question_text = question.strip() if question and question.strip() else DEFAULT_POLICY_QUESTION
+
+    saved = await save_validated_upload(file)
+
+    if saved.get("media_type") != "image":
+        path = saved.get("path")
+        if isinstance(path, Path):
+            path.unlink(missing_ok=True)
+        raise HTTPException(
+            status_code=400,
+            detail="Video analysis is not supported for visual policy analysis. Please upload an image.",
+        )
+
+    user = request.state.user
+    register_media_upload(saved["filename"], user["uid"])
+    analysis_id = uuid4().hex
+
+    try:
+        inference = await run_in_threadpool(
+            run_ppe_inference,
+            saved["path"],
+            saved["media_type"],
+        )
+    except DetectorError as error:
+        create_analysis(
+            {
+                "analysis_id": analysis_id,
+                "original_filename": saved["original_filename"],
+                "stored_filename": saved["filename"],
+                "media_type": saved["media_type"],
+                "size_bytes": saved["size_bytes"],
+                "status": "failed",
+                "error": str(error),
+                "owner_uid": user["uid"],
+            }
+        )
+        raise HTTPException(
+            status_code=500,
+            detail=f"PPE detector inference failed: {error}",
+        ) from error
+
+    detections = inference.get("detections", [])
+    annotated_filename = inference.get("annotated_filename")
+
+    try:
+        safety_assessment = evaluate_safety(detections, saved["media_type"])
+    except SafetyRuleConfigurationError as error:
+        safety_assessment = {
+            "status": "failed",
+            "rules_configured": False,
+            "person_assessments": [],
+            "violation_details": [],
+            "message": str(error),
+        }
+    except Exception:
+        logger.exception("Safety-rule evaluation failed for analyze-with-policy")
+        safety_assessment = {
+            "status": "failed",
+            "rules_configured": False,
+            "person_assessments": [],
+            "violation_details": [],
+            "message": "Safety-rule evaluation failed. The saved model inference remains available.",
+        }
+
+    record = create_analysis(
+        {
+            "analysis_id": analysis_id,
+            "original_filename": saved["original_filename"],
+            "stored_filename": saved["filename"],
+            "media_type": saved["media_type"],
+            "size_bytes": saved["size_bytes"],
+            "status": "completed",
+            "detections": detections,
+            "annotated_filename": annotated_filename,
+            "safety_assessment": safety_assessment,
+            "owner_uid": user["uid"],
+        }
+    )
+
+    detected_class_counts: dict[str, int] = {}
+    for det in detections:
+        cname = det.get("class_name", "unknown")
+        detected_class_counts[cname] = detected_class_counts.get(cname, 0) + 1
+
+    visual_evidence = {
+        "user_supplied_zone": clean_zone or "Not specified",
+        "zone_note": "Workplace zone was manually supplied by the user, not detected by the model.",
+        "detections_count": len(detections),
+        "detected_class_summary": detected_class_counts,
+        "detections": detections,
+        "safety_assessment": {
+            "status": safety_assessment.get("status"),
+            "rules_configured": safety_assessment.get("rules_configured"),
+            "score_label": safety_assessment.get("score_label", "Configured PPE Assessment Score"),
+            "configured_required_items": safety_assessment.get("configured_required_items", safety_assessment.get("required_items", [])),
+            "score_interpretation": safety_assessment.get(
+                "score_interpretation",
+                "A score of 100% indicates that all currently configured required PPE items had sufficient positive visual detections. It does not mean that every workplace or regulatory policy requirement was satisfied.",
+            ),
+            "message": safety_assessment.get("message"),
+            "person_assessments": safety_assessment.get("person_assessments", []),
+            "violation_details": safety_assessment.get("violation_details", []),
+        },
+        "evidence_interpretation_rules": [
+            "Only explicit negative detections (e.g., no_helmet, no_goggles) support potential violations.",
+            "Absence of positive PPE detection alone does not prove non-compliance; absence must be treated as insufficient evidence, never as a violation.",
+            "Any numerical safety score represents the 'Configured PPE Assessment Score' evaluated exclusively against configured required PPE items, not overall workplace compliance.",
+            "A score of 100% means all currently configured required items had sufficient positive visual evidence; it does NOT mean that every workplace or regulatory policy requirement was satisfied.",
+            "Workplace zone was not inferred from image.",
+        ],
+    }
+
+    violations = safety_assessment.get("violation_details", [])
+    violation_items = sorted({v["item"] for v in violations if "item" in v})
+
+    detected_ppe_items = sorted({
+        d["class_name"]
+        for d in detections
+        if d.get("class_name") in {"helmet", "vest", "goggles", "gloves", "boots", "hardhat"}
+    })
+
+    if violation_items:
+        retrieval_query = f"PPE safety policy requirements and violations for {', '.join(violation_items)}"
+    elif detected_ppe_items:
+        retrieval_query = f"PPE safety standards and compliance requirements for {', '.join(detected_ppe_items)}"
+    else:
+        retrieval_query = "Workplace PPE safety requirements and personal protective equipment policy"
+
+    if clean_zone:
+        retrieval_query += f" in {clean_zone}"
+
+    if question and question.strip() and question.strip() != DEFAULT_POLICY_QUESTION:
+        retrieval_query = f"{question.strip()} {retrieval_query}"
+
+    ensure_vector_store_ready()
+    owner_uid = user_owner_scope(request.state.user)
+
+    hits = []
+    if total_chunks(owner_uid=owner_uid) > 0:
+        try:
+            query_vector = await run_in_threadpool(embed_query, retrieval_query)
+        except Exception as error:
+            logger.exception("Query embedding failed for analyze-with-policy")
+            raise HTTPException(
+                status_code=500,
+                detail=f"Failed to generate query embedding: {error}",
+            ) from error
+
+        try:
+            hits = await run_in_threadpool(
+                vector_search,
+                query_vector,
+                top_k=top_k,
+                owner_uid=owner_uid,
+                repository_id=clean_repo_id,
+                category=clean_category,
+            )
+        except Exception as error:
+            logger.exception("Vector search failed for analyze-with-policy")
+            raise HTTPException(
+                status_code=500,
+                detail=f"Document retrieval failed: {error}",
+            ) from error
+
+    from backend.documind.semantic_search import classify_zone_relevance
+    zone_relevance = classify_zone_relevance(clean_zone, hits)
+
+    visual_evidence["zone_policy_relevance"] = zone_relevance["classification"]
+    visual_evidence["zone_relevance_summary"] = zone_relevance["summary"]
+    visual_evidence["zone_evaluation"] = {
+        "classification": zone_relevance["classification"],
+        "user_supplied_zone": clean_zone or "Not specified",
+        "has_exact_match": zone_relevance["has_exact_match"],
+        "has_mismatch": zone_relevance["has_mismatch"],
+        "confirmed_sources": zone_relevance["confirmed_sources"],
+        "unverified_sources": zone_relevance["unverified_sources"],
+        "mismatched_sources": zone_relevance["mismatched_sources"],
+        "summary": zone_relevance["summary"],
+        "sources_evaluated": [
+            {
+                "chunk_id": item.get("chunk_id"),
+                "classification": (
+                    "zone_match"
+                    if item.get("zone_relevance") == "exact_zone_match"
+                    else item.get("zone_relevance", "zone_not_specified")
+                ),
+                "detected_zones": item.get("detected_zones", []),
+            }
+            for item in zone_relevance.get("sources_evaluated", [])
+        ],
+    }
+    visual_evidence["evidence_interpretation_rules"].extend([
+        f"Zone policy relevance classification is '{zone_relevance['classification']}'.",
+        "Never claim a policy is applicable to the user-supplied zone when the retrieved evidence does not establish that connection.",
+        "If classification is 'exact_zone_match', identify confirmed applicable policies and distinguish unverified policies.",
+        "If classification is 'zone_not_specified', explicitly state that no zone-specific evidence exists and policy applicability to the supplied zone could not be verified.",
+        "If classification is 'zone_mismatch', explicitly state that retrieved policies specify different zones and are not confirmed for the supplied zone.",
+        "Do not invent zone names or infer zone equivalence.",
+    ])
+
+    sources = []
+    if hits:
+        context_parts = []
+        eval_map = {
+            e.get("chunk_id"): e
+            for e in zone_relevance.get("sources_evaluated", [])
+            if e.get("chunk_id")
+        }
+        for idx, hit in enumerate(hits):
+            stored_name = hit.get("stored_name", "")
+            filename = hit.get("original_filename") or hit.get("filename") or stored_name
+            if (filename == stored_name or not filename) and stored_name:
+                rec = get_document_record(stored_name, owner_uid=owner_uid)
+                if rec and rec.get("original_filename"):
+                    filename = rec["original_filename"]
+            if not filename:
+                filename = "Unknown document"
+
+            page = hit.get("page")
+            section_heading = hit.get("section_heading") or ""
+
+            eval_item = eval_map.get(hit.get("chunk_id"))
+            if not eval_item and idx < len(zone_relevance.get("sources_evaluated", [])):
+                eval_item = zone_relevance["sources_evaluated"][idx]
+            source_relevance = eval_item.get("zone_relevance", "zone_not_specified") if eval_item else "zone_not_specified"
+            if source_relevance == "exact_zone_match":
+                source_relevance = "zone_match"
+            detected_zones = eval_item.get("detected_zones", []) if eval_item else []
+
+            header = f"Source: {filename}"
+            if page is not None and str(page).strip():
+                header += f", Page: {page}"
+            if section_heading:
+                header += f", Section: {section_heading}"
+            if hit.get("chunk_id"):
+                header += f", Chunk ID: {hit['chunk_id']}"
+            header += f", Zone Relevance: {source_relevance}"
+            if detected_zones:
+                header += f" (Zones mentioned: {', '.join(detected_zones)})"
+
+            context_parts.append(f"{header}\nContent: {hit.get('text', '')}")
+            sources.append({
+                "chunk_id": hit.get("chunk_id"),
+                "filename": filename,
+                "page": page,
+                "section_heading": section_heading,
+                "similarity": hit.get("similarity", 0),
+                "zone_relevance": source_relevance,
+                "detected_zones": detected_zones,
+            })
+        zone_header = (
+            f"ZONE RELEVANCE EVALUATION:\n"
+            f"- User-Supplied Zone: {clean_zone or 'Not specified'}\n"
+            f"- Relevance Classification: {zone_relevance['classification']}\n"
+            f"- Evaluation Summary: {zone_relevance['summary']}\n\n"
+        )
+        context = zone_header + "\n\n".join(context_parts)
+        visual_evidence["zone_evaluation"]["sources_evaluated"] = [
+            {
+                "chunk_id": source.get("chunk_id"),
+                "filename": source["filename"],
+                "page": source.get("page"),
+                "section_heading": source.get("section_heading"),
+                "classification": source["zone_relevance"],
+                "detected_zones": source.get("detected_zones", []),
+            }
+            for source in sources
+        ]
+    else:
+        context = (
+            "POLICY EVIDENCE UNAVAILABLE:\n"
+            "No relevant company safety policy documents or chunks were found in the knowledge base "
+            "for this query or user repository scope. "
+            "You MUST state clearly that policy evidence is unavailable and that safety requirements "
+            "cannot be verified against company policies."
+        )
+
+    generation_error = None
+    try:
+        generated_answer = await run_in_threadpool(
+            generate_visual_policy_answer,
+            question_text,
+            visual_evidence,
+            context,
+        )
+        if not isinstance(generated_answer, str) or not generated_answer.strip():
+            raise RuntimeError("Groq returned an empty answer.")
+        generated_answer = generated_answer.strip()
+    except Exception as error:
+        logger.exception("Groq visual policy answer generation failed")
+        generation_error = "AI answer generation failed. Please try again."
+        generated_answer = (
+            "AI answer generation failed; substantive analysis is unavailable. "
+            "No policy applicability or safety conclusions can be drawn from a missing response."
+        )
+
+    if sources:
+        classification_lines = [
+            "### Retrieved Source Zone Classifications (authoritative backend evaluation)",
+            "Each label below applies only to the retrieved source named on that line:",
+        ]
+        for source in sources:
+            source_label = source["filename"]
+            if source.get("page") is not None:
+                source_label += f", page {source['page']}"
+            if source.get("section_heading"):
+                source_label += f", section {source['section_heading']}"
+            classification = source["zone_relevance"]
+            if classification == "zone_match":
+                meaning = f"explicitly matches supplied zone {clean_zone!r}"
+            elif classification == "zone_mismatch":
+                meaning = "identifies a different zone; applicability to the supplied zone is unverified"
+            else:
+                meaning = "contains no identifiable zone; applicability to the supplied zone is unverified"
+            detected = source.get("detected_zones") or []
+            detected_text = f"; detected zones: {', '.join(detected)}" if detected else ""
+            classification_lines.append(
+                f"- {source_label}: {classification} ({meaning}{detected_text})."
+            )
+        generated_answer = generated_answer.rstrip() + "\n\n" + "\n".join(classification_lines)
+
+    annotated_url = (
+        f"/api/results/{record['analysis_id']}/annotated"
+        if record.get("annotated_filename")
+        else None
+    )
+
+    response_payload = {
+        "analysis_id": record["analysis_id"],
+        "original_filename": saved["original_filename"],
+        "zone": clean_zone,
+        "zone_policy_relevance": zone_relevance["classification"],
+        "zone_relevance": zone_relevance,
+        "detections": detections,
+        "safety_assessment": safety_assessment,
+        "score_label": "Configured PPE Assessment Score",
+        "configured_required_items": safety_assessment.get("configured_required_items", safety_assessment.get("required_items", [])),
+        "score_explanation": (
+            "A score of 100% indicates that all currently configured required PPE items had "
+            "sufficient positive visual evidence, not that every workplace or regulatory policy requirement was satisfied."
+        ),
+        "annotated_url": annotated_url,
+        "annotated_image_url": annotated_url,
+        "generated_answer": generated_answer,
+        "answer": generated_answer,
+        "generation_status": "failed" if generation_error else "completed",
+        "retrieved_sources": sources,
+        "sources": sources,
+        "retrieved_chunks": len(sources),
+        "number_of_retrieved_chunks": len(sources),
+        "model_name": MODEL_NAME,
+        "model": MODEL_NAME,
+    }
+    if generation_error:
+        response_payload["detail"] = generation_error
+        return JSONResponse(status_code=502, content=response_payload)
+    return response_payload
+
+
 @app.get("/api/results")
+
 def results(
     request: Request,
     status: str | None = None,
@@ -496,6 +929,12 @@ def documents_page():
 @app.get("/knowledge", include_in_schema=False)
 def knowledge_page():
     return FileResponse(FRONTEND_DIR / "knowledge.html")
+
+
+@app.get("/visual-policy", include_in_schema=False)
+@app.get("/visual-policy.html", include_in_schema=False)
+def visual_policy_page():
+    return FileResponse(FRONTEND_DIR / "visual-policy.html")
 
 
 @app.get("/analysis/{analysis_id}", include_in_schema=False)
@@ -960,6 +1399,92 @@ def semantic_search(body: SemanticSearchRequest, request: Request):
         "top_k": body.top_k,
         "total_results": len(results),
         "results": results,
+    }
+
+
+@app.post("/api/knowledge/ask")
+def ask_documents(body: RAGAskRequest, request: Request):
+    ensure_vector_store_ready()
+
+    query_text = body.query.strip()
+    if not query_text:
+        raise HTTPException(status_code=400, detail="Question cannot be empty.")
+
+    owner_uid = user_owner_scope(request.state.user)
+
+    if total_chunks(owner_uid=owner_uid) == 0:
+        return {
+            "query": query_text,
+            "answer": "No indexed documents are available.",
+            "sources": [],
+        }
+
+    try:
+        query_vector = embed_query(query_text)
+
+        hits = vector_search(
+            query_vector,
+            top_k=body.top_k,
+            owner_uid=owner_uid,
+            repository_id=body.repository_id,
+            category=body.category,
+        )
+    except Exception as error:
+        logger.exception("RAG retrieval failed")
+        raise HTTPException(
+            status_code=500,
+            detail="Document retrieval failed."
+        ) from error
+
+    if not hits:
+        return {
+            "query": query_text,
+            "answer": "I could not find relevant information in your documents.",
+            "sources": [],
+        }
+
+    context_parts = []
+    sources = []
+
+    for hit in hits:
+        filename = (
+            hit.get("original_filename")
+            or hit.get("filename")
+            or hit.get("stored_name")
+            or "Unknown document"
+        )
+
+        page = hit.get("page")
+
+        context_parts.append(
+            f"Source: {filename}, Page: {page}\n"
+            f"Content: {hit.get('text', '')}"
+        )
+
+        sources.append({
+            "filename": filename,
+            "page": page,
+            "section_heading": hit.get("section_heading", ""),
+            "similarity": hit.get("similarity", 0),
+        })
+
+    context = "\n\n".join(context_parts)
+
+    try:
+        answer = generate_answer(query_text, context)
+    except Exception as error:
+        logger.exception("Groq answer generation failed")
+        raise HTTPException(
+            status_code=502,
+            detail="AI answer generation failed. Please try again."
+        ) from error
+
+    return {
+        "query": query_text,
+        "answer": answer,
+        "sources": sources,
+        "retrieved_chunks": len(hits),
+        "model": "openai/gpt-oss-20b",
     }
 
 

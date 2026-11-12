@@ -217,6 +217,7 @@ def run_ppe_inference(media_path: Path, media_type: str) -> dict:
                 verbose=False,
             )
             detections = []
+            raw_model_detections = []
             annotation_result = None
             annotated_frames = []
             for frame_index, result in enumerate(results):
@@ -234,13 +235,22 @@ def run_ppe_inference(media_path: Path, media_type: str) -> dict:
                 for box in boxes:
                     class_id = int(box.cls.item())
                     class_name = names.get(class_id)
+                    confidence = round(float(box.conf.item()), 6)
+                    raw_detection = {
+                        "class_id": class_id,
+                        "class_name": class_name or "unknown",
+                        "confidence": confidence,
+                    }
+                    if media_type == "video":
+                        raw_detection["frame_index"] = frame_index
+                    raw_model_detections.append(raw_detection)
                     if class_name is None or class_id not in _selected_class_ids:
                         continue
                     coordinates = [round(float(value), 2) for value in box.xyxy[0].tolist()]
                     detection = {
                         "class_id": class_id,
                         "class_name": class_name,
-                        "confidence": round(float(box.conf.item()), 6),
+                        "confidence": confidence,
                         "bbox_xyxy": coordinates,
                     }
                     if media_type == "video":
@@ -254,6 +264,31 @@ def run_ppe_inference(media_path: Path, media_type: str) -> dict:
             "PPE inference failed for this file. Verify that its media format and the "
             "configured model are compatible."
         ) from error
+
+    final_detection_summary = [
+        {
+            "class_id": detection["class_id"],
+            "class_name": detection["class_name"],
+            "confidence": detection["confidence"],
+            **({"frame_index": detection["frame_index"]} if "frame_index" in detection else {}),
+        }
+        for detection in detections
+    ]
+    logger.info(
+        "PPE inference diagnostics media_type=%s checkpoint=%s conf_threshold=%.3f selected_class_ids=%s "
+        "raw_count=%d raw_model_detections=%s raw_omitted=%d "
+        "final_count=%d final_filtered_detections=%s final_omitted=%d",
+        media_type,
+        Path(_model_key[0]).name if _model_key else "unknown",
+        conf_threshold,
+        list(_selected_class_ids),
+        len(raw_model_detections),
+        raw_model_detections[:200],
+        max(0, len(raw_model_detections) - 200),
+        len(final_detection_summary),
+        final_detection_summary[:200],
+        max(0, len(final_detection_summary) - 200),
+    )
 
     annotated_filename = None
     try:

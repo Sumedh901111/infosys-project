@@ -1,0 +1,104 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <meta name="theme-color" content="#0a1116">
+    <title>AI Policy Analysis | VigilantAI</title>
+    <link rel="stylesheet" href="/style.css?v=20261018-2">
+    <link rel="stylesheet" href="/enterprise.css?v=20261108-1">
+    <script src="/auth.js?v=20261102-1" defer></script>
+    <script src="/app.js?v=20261102-1" defer></script>
+</head>
+<body data-page="visual-policy">
+    <div class="app-shell">
+        <aside class="side-rail">
+            <a class="brand" href="/" aria-label="VigilantAI overview">
+                <span class="brand-mark">V</span>
+                <span class="brand-copy"><strong>VigilantAI</strong><small>WORKPLACE SAFETY</small></span>
+            </a>
+            <nav class="primary-nav" aria-label="Main navigation"></nav>
+            <div class="rail-footer"><span class="status-dot"></span><span id="railStatus">Checking system</span></div>
+        </aside>
+        <main class="page-main">
+            <header class="page-head">
+                <div>
+                    <p class="kicker">WORKSPACE / AI POLICY ANALYSIS</p>
+                    <h1>AI Policy Analysis</h1>
+                    <p class="page-summary">Review PPE detection evidence alongside relevant, indexed workplace safety policies.</p>
+                </div>
+                <div class="system-pill" id="systemStatus" data-state="checking">Checking model status</div>
+            </header>
+            <section class="visual-policy-layout">
+                <div class="panel policy-card">
+                    <form id="policyForm">
+                        <div class="upload-zone" id="policyDropzone" tabindex="0" role="group" aria-label="Choose or drop workplace image">
+                            <div id="policyUploadPrompt" class="upload-prompt">
+                                <div class="upload-glyph">+</div>
+                                <h2>Choose workplace image</h2>
+                                <p>Drop an image here, or browse your files.</p>
+                                <button type="button" class="button button-primary" id="policyChooseBtn">Browse files</button>
+                                <small>JPG, JPEG, PNG, or WEBP · up to 50 MB (Videos not supported for policy analysis)</small>
+                            </div>
+                            <input type="file" id="policyFileInput" name="file" accept=".jpg,.jpeg,.png,.webp" hidden>
+                            <div id="policyFileInfo" class="selected-file" hidden>
+                                <strong id="policyFileName"></strong>
+                                <span id="policyFileSize"></span>
+                            </div>
+                            <img id="policyImagePreview" class="media-preview" alt="Selected workplace image preview" hidden>
+                        </div>
+
+                        <div class="policy-form-grid">
+                            <label>Workplace zone
+                                <input type="text" id="policyZone" placeholder="e.g. Zone B - Fabrication Bay" maxlength="120">
+                                <small class="muted-copy">Optional. User-supplied zone; not inferred from the image.</small>
+                            </label>
+                            <label>Top K policy chunks
+                                <input type="number" id="policyTopK" min="1" max="10" value="5">
+                                <small class="muted-copy">Number of policy chunks to retrieve (1–10).</small>
+                            </label>
+                            <label>Document repository
+                                <select id="policyRepository">
+                                    <option value="">All repositories</option>
+                                </select>
+                                <small class="muted-copy">Filter retrieval to a specific site repository.</small>
+                            </label>
+                            <label>Document category
+                                <select id="policyCategory">
+                                    <option value="">All categories</option>
+                                    <option>SOPs</option>
+                                    <option>Safety Manuals</option>
+                                    <option>Inspection Reports</option>
+                                    <option>Audit Reports</option>
+                                    <option>Policies and Guidelines</option>
+                                    <option>Training Documents</option>
+                                    <option>Other Documents</option>
+                                </select>
+                                <small class="muted-copy">Filter retrieval by safety document category.</small>
+                            </label>
+                            <label class="policy-form-full">Analysis question
+                                <input type="text" id="policyQuestion" placeholder="Analyze this workplace image for PPE compliance and safety policy adherence." maxlength="2000">
+                                <small class="muted-copy">Leave blank to use the standard PPE compliance query.</small>
+                            </label>
+                        </div>
+
+                        <div class="policy-actions">
+                            <button type="submit" class="button button-primary" id="policyAnalyzeBtn" disabled>Run Visual Policy Analysis</button>
+                            <button type="button" class="button button-quiet" id="policyClearBtn">Clear</button>
+                        </div>
+
+                        <div id="policyProgressWrap" class="progress-wrap" hidden>
+                            <span id="policyProgressLabel">Analyzing visual detections and retrieving matching policies...</span>
+                            <div class="progress-track"><div class="progress-bar"></div></div>
+                        </div>
+                        <div id="policyMessage" class="notice" role="status" aria-live="polite" hidden></div>
+                    </form>
+                </div>
+
+                <section id="policyResults" class="panel policy-card policy-results-container" hidden></section>
+            </section>
+            <footer class="page-footer">VigilantAI · Visual Policy Analysis & Milestone 3 Compliance Reasoning</footer>
+        </main>
+    </div>
+</body>
+</html>
