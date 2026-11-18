@@ -9,11 +9,12 @@ from uuid import uuid4
 
 from fastapi import FastAPI, File, Form, HTTPException, Query, Request, Response, UploadFile
 from fastapi.openapi.utils import get_openapi
-from fastapi.responses import FileResponse, JSONResponse
+from fastapi.responses import FileResponse, JSONResponse, RedirectResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 from starlette.concurrency import run_in_threadpool
 from backend.rag.generator import MODEL_NAME, generate_answer, generate_visual_policy_answer
+from backend.rag.workflow import build_safety_workflow
 
 from backend.database import (
     analytics_summary,
@@ -33,6 +34,7 @@ from backend.database import (
     update_document_extraction_state,
     update_document_indexed,
 )
+from backend.config import DOCUMENT_UPLOAD_DIR, MEDIA_UPLOAD_DIR, PROJECT_DIR
 from backend.auth import get_current_user, is_auth_enabled
 from backend.documind.config import EXTRACTED_DIR, VECTOR_STORE_DIR, ensure_document_directories
 from backend.documind.document_upload import save_uploaded_document, validate_stored_document
@@ -59,15 +61,17 @@ from backend.services.detector import (
 )
 from backend.services.file_validation import save_validated_upload
 from backend.services.report_generator import generate_analysis_pdf
+from backend.services.summary_report_generator import generate_workplace_summary_pdf
 from backend.services.safety_rules import (
     SafetyRuleConfigurationError,
     evaluate_safety,
     load_rule_config,
 )
+from backend.services.visual_summary import build_visual_summary
 
 app = FastAPI(title="VigilantAI Workplace Safety")
 
-_OPENAPI_PUBLIC_PATHS = {"/api/health", "/health", "/api/auth/status"}
+_OPENAPI_PUBLIC_PATHS = {"/api/health", "/api/health/live", "/health", "/api/auth/status"}
 _OPENAPI_HTTP_METHODS = {"get", "post", "put", "patch", "delete", "options", "head"}
 
 
@@ -105,9 +109,9 @@ def custom_openapi():
 
 app.openapi = custom_openapi
 
-BASE_DIR = Path(__file__).resolve().parent.parent
+BASE_DIR = PROJECT_DIR
 FRONTEND_DIR = BASE_DIR / "frontend"
-UPLOAD_DIR = BASE_DIR / "uploads"
+UPLOAD_DIR = MEDIA_UPLOAD_DIR
 UPLOAD_DIR.mkdir(parents=True, exist_ok=True)
 ensure_document_directories()
 initialize_database()
@@ -117,6 +121,11 @@ logger = logging.getLogger(__name__)
 def ensure_vector_store_ready() -> None:
     if not is_ready():
         init_vector_store(VECTOR_STORE_DIR)
+
+
+def document_upload_directory() -> Path:
+    """Honor a legacy patched media root while supporting a separate document path."""
+    return DOCUMENT_UPLOAD_DIR if UPLOAD_DIR == MEDIA_UPLOAD_DIR else UPLOAD_DIR / "documents"
 
 
 class SemanticSearchRequest(BaseModel):
@@ -170,6 +179,8 @@ async def prevent_frontend_cache(request: Request, call_next):
         "/knowledge",
         "/visual-policy",
         "/visual-policy.html",
+        "/safety-assistant",
+        "/safety-assistant.html",
         "/style.css",
         "/app.js",
     } or path.startswith("/analysis/"):
@@ -181,7 +192,7 @@ async def prevent_frontend_cache(request: Request, call_next):
 @app.middleware("http")
 async def require_api_authentication(request: Request, call_next):
     path = request.url.path
-    public_api_paths = {"/api/health", "/api/auth/status", "/api/auth/verify"}
+    public_api_paths = {"/api/health", "/api/health/live", "/api/auth/status", "/api/auth/verify"}
     protected_api = path.startswith("/api/") and path not in public_api_paths
     protected_upload_alias = path == "/upload" and request.method != "GET"
     if protected_api or protected_upload_alias:
@@ -232,6 +243,12 @@ def health():
         "message": "VigilantAI API is running",
         "detection": detector_status(),
     }
+
+
+@app.get("/api/health/live")
+def health_live():
+    """Fast process liveness check that does not initialize YOLO or external services."""
+    return {"status": "ok", "message": "VigilantAI API process is responding"}
 
 
 @app.get("/api/auth/status")
@@ -474,6 +491,7 @@ async def analyze_with_policy(
             "person_assessments": safety_assessment.get("person_assessments", []),
             "violation_details": safety_assessment.get("violation_details", []),
         },
+        "visual_summary": build_visual_summary(question_text, detections, safety_assessment),
         "evidence_interpretation_rules": [
             "Only explicit negative detections (e.g., no_helmet, no_goggles) support potential violations.",
             "Absence of positive PPE detection alone does not prove non-compliance; absence must be treated as insufficient evidence, never as a violation.",
@@ -600,7 +618,8 @@ async def analyze_with_policy(
                 source_relevance = "zone_match"
             detected_zones = eval_item.get("detected_zones", []) if eval_item else []
 
-            header = f"Source: {filename}"
+            citation = f"S{idx + 1}"
+            header = f"[{citation}] Source: {filename}"
             if page is not None and str(page).strip():
                 header += f", Page: {page}"
             if section_heading:
@@ -614,10 +633,15 @@ async def analyze_with_policy(
             context_parts.append(f"{header}\nContent: {hit.get('text', '')}")
             sources.append({
                 "chunk_id": hit.get("chunk_id"),
+                "citation": citation,
                 "filename": filename,
                 "page": page,
                 "section_heading": section_heading,
                 "similarity": hit.get("similarity", 0),
+                "text": hit.get("text", ""),
+                "repository": hit.get("repository") or hit.get("repository_name"),
+                "category": hit.get("category"),
+                "chunk_index": hit.get("chunk_index"),
                 "zone_relevance": source_relevance,
                 "detected_zones": detected_zones,
             })
@@ -659,6 +683,20 @@ async def analyze_with_policy(
         if not isinstance(generated_answer, str) or not generated_answer.strip():
             raise RuntimeError("Groq returned an empty answer.")
         generated_answer = generated_answer.strip()
+        from backend.rag.citations import validate_grounded_answer
+
+        checked_answer = validate_grounded_answer(
+            generated_answer,
+            sources,
+            visual_evidence=visual_evidence,
+        )
+        generated_answer = checked_answer["answer"]
+        logger.info(
+            "Visual policy answer validation completed removed_claims=%s invalid_citations=%s cited_sources=%s",
+            checked_answer["unsupported_claims_removed"],
+            len(checked_answer["invalid_citations_removed"]),
+            len(checked_answer["cited_source_ids"]),
+        )
     except Exception as error:
         logger.exception("Groq visual policy answer generation failed")
         generation_error = "AI answer generation failed. Please try again."
@@ -666,31 +704,6 @@ async def analyze_with_policy(
             "AI answer generation failed; substantive analysis is unavailable. "
             "No policy applicability or safety conclusions can be drawn from a missing response."
         )
-
-    if sources:
-        classification_lines = [
-            "### Retrieved Source Zone Classifications (authoritative backend evaluation)",
-            "Each label below applies only to the retrieved source named on that line:",
-        ]
-        for source in sources:
-            source_label = source["filename"]
-            if source.get("page") is not None:
-                source_label += f", page {source['page']}"
-            if source.get("section_heading"):
-                source_label += f", section {source['section_heading']}"
-            classification = source["zone_relevance"]
-            if classification == "zone_match":
-                meaning = f"explicitly matches supplied zone {clean_zone!r}"
-            elif classification == "zone_mismatch":
-                meaning = "identifies a different zone; applicability to the supplied zone is unverified"
-            else:
-                meaning = "contains no identifiable zone; applicability to the supplied zone is unverified"
-            detected = source.get("detected_zones") or []
-            detected_text = f"; detected zones: {', '.join(detected)}" if detected else ""
-            classification_lines.append(
-                f"- {source_label}: {classification} ({meaning}{detected_text})."
-            )
-        generated_answer = generated_answer.rstrip() + "\n\n" + "\n".join(classification_lines)
 
     annotated_url = (
         f"/api/results/{record['analysis_id']}/annotated"
@@ -706,6 +719,7 @@ async def analyze_with_policy(
         "zone_relevance": zone_relevance,
         "detections": detections,
         "safety_assessment": safety_assessment,
+        "visual_summary": visual_evidence["visual_summary"],
         "score_label": "Configured PPE Assessment Score",
         "configured_required_items": safety_assessment.get("configured_required_items", safety_assessment.get("required_items", [])),
         "score_explanation": (
@@ -866,6 +880,37 @@ def analytics(
     )
 
 
+@app.get("/api/reports/workplace-summary.pdf")
+async def workplace_summary_report_pdf(request: Request):
+    try:
+        safety_rule_config = load_rule_config()
+        safety_rules_configured = True
+    except SafetyRuleConfigurationError:
+        safety_rule_config = None
+        safety_rules_configured = False
+
+    summary = analytics_summary(
+        safety_rules_configured=safety_rules_configured,
+        safety_rule_config=safety_rule_config,
+        owner_uid=user_owner_scope(request.state.user),
+    )
+    try:
+        pdf_bytes = await run_in_threadpool(generate_workplace_summary_pdf, summary)
+    except Exception:
+        logger.exception("Failed to generate workplace safety summary report")
+        raise HTTPException(status_code=500, detail="Failed to generate workplace summary report.")
+
+    return Response(
+        content=pdf_bytes,
+        media_type="application/pdf",
+        headers={
+            "Content-Disposition": 'attachment; filename="VigilantAI_Workplace_Safety_Summary.pdf"',
+            "Cache-Control": "no-cache, no-store, must-revalidate",
+            "Pragma": "no-cache",
+        },
+    )
+
+
 @app.get("/api/workflow/{analysis_id}")
 def workflow(analysis_id: str, request: Request):
     record = require_owned_analysis(analysis_id, request.state.user)
@@ -934,7 +979,13 @@ def knowledge_page():
 @app.get("/visual-policy", include_in_schema=False)
 @app.get("/visual-policy.html", include_in_schema=False)
 def visual_policy_page():
-    return FileResponse(FRONTEND_DIR / "visual-policy.html")
+    return RedirectResponse(url="/safety-assistant", status_code=307)
+
+
+@app.get("/safety-assistant", include_in_schema=False)
+@app.get("/safety-assistant.html", include_in_schema=False)
+def safety_assistant_page():
+    return FileResponse(FRONTEND_DIR / "safety-assistant.html")
 
 
 @app.get("/analysis/{analysis_id}", include_in_schema=False)
@@ -1065,7 +1116,7 @@ def list_documents(
     title: str | None = Query(None, max_length=200),
 ):
     ensure_vector_store_ready()
-    docs_dir = UPLOAD_DIR / "documents"
+    docs_dir = document_upload_directory()
     documents = []
     owner_uid = user_owner_scope(request.state.user)
     records = list_document_records(
@@ -1140,8 +1191,6 @@ def delete_document(stored_name: str, request: Request):
 def extract_uploaded_document(stored_name: str, request: Request):
     file_path, rec = require_owned_document(stored_name, request.state.user)
     orig_name = rec.get("original_filename") if rec else None
-    if not orig_name and file_path.stem == "4110db65564245dfbcaca88f4f80c6f1":
-        orig_name = "VigilantAI_Milestone1_Report.pdf"
     result = extract_document_text(
         file_path,
         original_filename=orig_name,
@@ -1349,6 +1398,7 @@ def semantic_search(body: SemanticSearchRequest, request: Request):
             owner_uid=owner_uid,
             repository_id=body.repository_id,
             category=body.category,
+            query_text=query_text,
         )
     except Exception as error:
         raise HTTPException(status_code=500, detail=f"Vector search failed: {error}") from error
@@ -1369,8 +1419,6 @@ def semantic_search(body: SemanticSearchRequest, request: Request):
             rec = get_document_record(stored_name, owner_uid=owner_uid)
             if rec and rec.get("original_filename"):
                 filename = rec["original_filename"]
-            elif stored_name.startswith("4110db65564245dfbcaca88f4f80c6f1"):
-                filename = "VigilantAI_Milestone1_Report.pdf"
 
         results.append({
             "chunk_id": hit.get("chunk_id"),
@@ -1428,6 +1476,7 @@ def ask_documents(body: RAGAskRequest, request: Request):
             owner_uid=owner_uid,
             repository_id=body.repository_id,
             category=body.category,
+            query_text=query_text,
         )
     except Exception as error:
         logger.exception("RAG retrieval failed")
@@ -1446,32 +1495,56 @@ def ask_documents(body: RAGAskRequest, request: Request):
     context_parts = []
     sources = []
 
-    for hit in hits:
-        filename = (
-            hit.get("original_filename")
-            or hit.get("filename")
-            or hit.get("stored_name")
-            or "Unknown document"
-        )
+    for index, hit in enumerate(hits, 1):
+        filename = hit.get("source") or hit.get("original_filename") or hit.get("filename")
 
         page = hit.get("page")
 
+        source_id = f"S{index}"
+        section_heading = hit.get("section_heading") or ""
+        location = filename or "Filename not available in source metadata"
+        if page is not None and str(page).strip():
+            location += f", page {page}"
+        elif (hit.get("file_type") or "").upper() == "DOCX":
+            location += ", page not available for DOCX"
+        if section_heading:
+            location += f", section {section_heading}"
+        if hit.get("chunk_index") is not None:
+            location += f", chunk {hit['chunk_index']}"
         context_parts.append(
-            f"Source: {filename}, Page: {page}\n"
-            f"Content: {hit.get('text', '')}"
+            f"Source ID: [{source_id}]\nSource: {location}\nPassage:\n{hit.get('text', '')}"
         )
 
         sources.append({
+            "citation": source_id,
+            "source_id": source_id,
             "filename": filename,
+            "source": filename,
+            "file_type": hit.get("file_type") or "",
             "page": page,
-            "section_heading": hit.get("section_heading", ""),
+            "section": hit.get("section") or "",
+            "subsection": hit.get("subsection") or "",
+            "section_heading": section_heading,
+            "chunk_index": hit.get("chunk_index"),
+            "chunk_id": hit.get("chunk_id"),
             "similarity": hit.get("similarity", 0),
+            "text": hit.get("text", ""),
         })
 
     context = "\n\n".join(context_parts)
 
     try:
-        answer = generate_answer(query_text, context)
+        from backend.rag.citations import validate_grounded_answer
+
+        raw_answer = generate_answer(query_text, context)
+        prompt_source_ids = getattr(raw_answer, "source_ids", None)
+        validation_sources = (
+            [source for source in sources if source.get("citation") in set(prompt_source_ids)]
+            if prompt_source_ids is not None else sources
+        )
+        checked = validate_grounded_answer(raw_answer, validation_sources)
+        answer = checked["answer"]
+        sources = checked["sources"]
     except Exception as error:
         logger.exception("Groq answer generation failed")
         raise HTTPException(
@@ -1485,6 +1558,118 @@ def ask_documents(body: RAGAskRequest, request: Request):
         "sources": sources,
         "retrieved_chunks": len(hits),
         "model": "openai/gpt-oss-20b",
+    }
+
+
+@app.post("/api/safety-assistant")
+async def safety_assistant(
+    request: Request,
+    query: str | None = Form(None, max_length=2000),
+    question: str | None = Form(None, max_length=2000),
+    file: UploadFile | None = File(None),
+    image: UploadFile | None = File(None),
+    repository_id: str | None = Form(None),
+    category: str | None = Form(None),
+    zone: str | None = Form(None),
+    top_k: int = Form(5),
+):
+    """Unified LangGraph entry point for document, visual, and multimodal questions."""
+    query_text = (question or query or "").strip()
+    if not query_text:
+        raise HTTPException(status_code=400, detail="Question cannot be empty.")
+    if top_k < 1 or top_k > 10:
+        raise HTTPException(status_code=400, detail="top_k must be between 1 and 10.")
+    clean_category = None
+    if category and category.strip():
+        try:
+            clean_category = normalize_category(category)
+        except ValueError as error:
+            raise HTTPException(status_code=400, detail=str(error)) from error
+
+    saved = None
+    image_path = None
+    media_type = None
+    upload = image if image is not None and image.filename else file
+    if upload is not None and upload.filename:
+        saved = await save_validated_upload(upload)
+        if saved.get("media_type") != "image":
+            path = saved.get("path")
+            if isinstance(path, Path):
+                path.unlink(missing_ok=True)
+            raise HTTPException(status_code=400, detail="The safety assistant accepts workplace images, not video.")
+        image_path = str(saved["path"])
+        media_type = saved["media_type"]
+
+    graph = build_safety_workflow()
+    analysis_id = uuid4().hex if saved else None
+    state = {
+        "query": query_text,
+        "image_path": image_path,
+        "analysis_id": analysis_id,
+        "original_filename": saved.get("original_filename") if saved else None,
+        "stored_filename": saved.get("filename") if saved else None,
+        "size_bytes": saved.get("size_bytes") if saved else None,
+        "media_type": media_type,
+        "owner_uid": user_owner_scope(request.state.user),
+        "repository_id": repository_id.strip() if repository_id and repository_id.strip() else None,
+        "category": clean_category,
+        "zone": zone.strip() if zone and zone.strip() else None,
+        "top_k": top_k,
+    }
+    workflow_succeeded = False
+    try:
+        result = await run_in_threadpool(graph.invoke, state)
+        record = None
+        if saved:
+            register_media_upload(saved["filename"], request.state.user["uid"])
+            record = create_analysis({
+                "analysis_id": analysis_id,
+                "original_filename": saved["original_filename"],
+                "stored_filename": saved["filename"],
+                "media_type": saved["media_type"],
+                "size_bytes": saved["size_bytes"],
+                "status": "completed",
+                "detections": result.get("detections", []),
+                "annotated_filename": result.get("annotated_filename"),
+                "safety_assessment": result.get("safety_assessment"),
+                "owner_uid": request.state.user["uid"],
+            })
+        workflow_succeeded = True
+    except Exception as error:
+        logger.exception("Safety assistant workflow failed")
+        raise HTTPException(status_code=502, detail="Safety assistant workflow failed. Please try again.") from error
+    finally:
+        if saved and not workflow_succeeded:
+            Path(image_path).unlink(missing_ok=True)
+
+    retrieved_sources = result.get("retrieved_sources", result.get("sources", []))
+    return {
+        "query": query_text,
+        "query_intent": result.get("query_intent"),
+        "workflow": result.get("workflow"),
+        "answer": result.get("answer"),
+        "generation_status": result.get("generation_status", "completed"),
+        "generation_error": result.get("generation_error"),
+        "detections": result.get("detections", []),
+        "safety_assessment": result.get("safety_assessment"),
+        "person_assessments": (result.get("safety_assessment") or {}).get("person_assessments", []),
+        "visual_evidence": result.get("visual_evidence"),
+        "visual_analysis": result.get("visual_evidence"),
+        "annotated_image_url": (
+            f"/api/results/{record['analysis_id']}/annotated"
+            if record and record.get("annotated_filename") else None
+        ),
+        "analysis_id": record["analysis_id"] if record else None,
+        "sources": result.get("sources", []),
+        "retrieved_sources": retrieved_sources,
+        "zone_relevance": result.get("zone_relevance"),
+        "retrieved_chunks": len(retrieved_sources),
+        "cited_sources": len(result.get("sources", [])),
+        "execution": result.get("execution", []),
+        "workflow_steps": result.get("execution", []),
+        "validation": result.get("validation", {}),
+        "validation_status": (result.get("validation") or {}).get("status", "unknown"),
+        "model": MODEL_NAME,
     }
 
 

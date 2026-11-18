@@ -8,11 +8,12 @@ from uuid import uuid4
 
 import cv2
 
-BASE_DIR = Path(__file__).resolve().parents[2]
+from backend.config import ANNOTATED_DIR, PROJECT_DIR
+
+BASE_DIR = PROJECT_DIR
 DEFAULT_MODEL_PATH = (
     BASE_DIR / "runs" / "detect" / "runs" / "ppe" / "vigilantai_ppe" / "weights" / "best.pt"
 )
-ANNOTATED_DIR = BASE_DIR / "results" / "annotated"
 PPE_NAME_MARKERS = {
     "boot",
     "boots",
@@ -177,9 +178,45 @@ def _load_model():
         return _model
 
 
+MODEL_PPE_CATEGORIES = {
+    "positive_ppe": {
+        0: "helmet",
+        1: "gloves",
+        2: "vest",
+        3: "boots",
+        4: "goggles",
+    },
+    "explicit_missing_ppe": {
+        7: "no_helmet",
+        8: "no_goggle",
+        9: "no_gloves",
+        10: "no_boots",
+    },
+    "subject": {
+        6: "Person",
+    },
+    "auxiliary": {
+        5: "none",
+    },
+}
+
+UNSUPPORTED_PPE_CATEGORIES = {
+    "hearing_protection": "Hearing protection (earplugs / earmuffs) is not a trained class in the current YOLO model.",
+    "respirator_mask": "Respirators and dust masks are not trained classes in the current YOLO model.",
+    "face_shield": "Face shields and visors are not trained classes in the current YOLO model.",
+    "safety_harness": "Fall-protection harnesses are not trained classes in the current YOLO model.",
+    "no_vest": "Explicit 'no_vest' is not a trained class in the current YOLO model (only positive 'vest' is trained).",
+}
+
+RETRAINING_REQUIREMENTS = {
+    "dataset": "To support missing PPE categories (hearing protection, masks, face shields, safety harnesses, and explicit no_vest), the training dataset must be augmented with annotated bounding boxes for these classes.",
+    "model_retraining": "A new YOLO checkpoint must be trained with the updated classes in data.yaml and loaded via PPE_MODEL_PATH.",
+}
+
+
 def detector_status() -> dict:
     try:
-            _configured_path()
+        _configured_path()
     except DetectorError as error:
         return {"available": False, "configured": False, "message": str(error)}
 
@@ -196,7 +233,27 @@ def detector_status() -> dict:
         "available": True,
         "configured": True,
         "classes": list(_model_classes),
+        "class_categories": MODEL_PPE_CATEGORIES,
+        "unsupported_classes": UNSUPPORTED_PPE_CATEGORIES,
+        "retraining_requirements": RETRAINING_REQUIREMENTS,
         "message": "A local PPE model is loaded and ready for inference.",
+    }
+
+
+def get_detection_capabilities() -> dict:
+    status = detector_status()
+    # Only describe classes as supported after reading them from the loaded checkpoint.
+    # A configured-but-unavailable checkpoint does not prove model capability.
+    supported_classes = list(_model_classes) if status.get("available") else []
+    return {
+        "status": status,
+        "supported_classes": supported_classes,
+        "supported_ppe_categories": supported_classes,
+        "supported_classes_verified": bool(status.get("available")),
+        "class_categories": MODEL_PPE_CATEGORIES,
+        "unsupported_classes": UNSUPPORTED_PPE_CATEGORIES,
+        "unsupported_ppe_categories": UNSUPPORTED_PPE_CATEGORIES,
+        "retraining_requirements": RETRAINING_REQUIREMENTS,
     }
 
 

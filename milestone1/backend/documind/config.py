@@ -1,12 +1,5 @@
-import os
-from pathlib import Path
-
-BASE_DIR = Path(__file__).resolve().parents[2]
-UPLOAD_DIR = BASE_DIR / "uploads" / "documents"
-EXTRACTED_DIR = BASE_DIR / "extracted"
-VECTOR_STORE_DIR = Path(
-    os.environ.get("VIGILANTAI_VECTOR_STORE_DIR", str(BASE_DIR / "vector_store"))
-).expanduser().resolve()
+from backend.config import DOCUMENT_UPLOAD_DIR as UPLOAD_DIR
+from backend.config import EXTRACTED_DIR, VECTOR_STORE_DIR
 
 MAX_FILE_SIZE = 20 * 1024 * 1024
 ALLOWED_EXTENSIONS = {".pdf", ".docx", ".txt"}

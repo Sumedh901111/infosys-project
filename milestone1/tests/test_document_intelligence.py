@@ -8,8 +8,18 @@ from fastapi.testclient import TestClient
 
 from backend.main import app
 from backend.documind import embeddings
+import pytest
+from backend import auth
 
-client = TestClient(app)
+client = TestClient(app, headers={"Authorization": "Bearer test-admin-token"})
+
+
+@pytest.fixture(autouse=True)
+def setup_auth(monkeypatch):
+    monkeypatch.setattr(auth, "_firebase_app", object())
+    monkeypatch.setattr(auth, "_admin_uid", "admin-uid")
+    monkeypatch.setattr(auth, "_init_firebase", lambda: None)
+    monkeypatch.setattr(auth, "verify_id_token", lambda token: {"uid": "admin-uid", "email": "admin@example.com", "role": "admin"})
 
 
 def test_document_upload_extract_and_index_flow():

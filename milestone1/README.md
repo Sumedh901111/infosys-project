@@ -18,7 +18,9 @@ source .venv/bin/activate
 python -m pip install -r requirements.txt
 ```
 
-The first semantic indexing/search operation may download the configured SentenceTransformer model if it is not already cached.
+Copy `.env.example` to `.env` and set the Firebase service-account path and Groq API key. Keep the Firebase key file outside the repository and restrict it to owner-only permissions. The PPE checkpoint can be selected with `PPE_MODEL_PATH`; the default is the trained checkpoint under `runs/`.
+
+The first semantic indexing/search operation may download the configured SentenceTransformer model if it is not already cached. Set `HF_HOME` to a persistent path on cloud hosts to retain that model cache across restarts.
 
 ## Run
 
@@ -26,7 +28,7 @@ From the `milestone1` directory:
 
 ```bash
 source .venv/bin/activate
-uvicorn backend.main:app --reload
+uvicorn backend.main:app --reload --host 127.0.0.1 --port 8000
 ```
 
 Open `http://127.0.0.1:8000`. The existing PPE pages remain available, and Document Intelligence is at `http://127.0.0.1:8000/documents`.
@@ -53,9 +55,27 @@ The document API supports repository CRUD and document filters:
 
 PDF extraction uses PyMuPDF and preserves page/section references; DOCX extraction uses python-docx and retains headings and tables where available. Image-only PDFs are marked `ocr_required`; OCR is not performed. Sentence Transformer embeddings use `sentence-transformers/all-MiniLM-L6-v2`, and ChromaDB persists under `vector_store/` by default (or `VIGILANTAI_VECTOR_STORE_DIR`). Re-indexing adds replacement chunks before removing stale chunks, and chunk metadata records source, section, page, repository, category, and owner UID.
 
-Firebase ID tokens are verified by the backend. A user's UID is taken from the verified token, never from request data. The Admin role is derived from the configured Firebase Admin account. Do not call `migrate_legacy_ownership` or `migrate_legacy_chunks` without a verified backup and explicit approval; this project change did not run either migration or modify existing database/index contents.
+Firebase ID tokens are verified by the backend. A user's UID is taken from the verified token, never from request data. The Admin role is derived from the configured Firebase Admin account. Do not call `migrate_legacy_ownership` or `migrate_legacy_chunks` without a verified backup and explicit approval.
 
-The Knowledge Base is document retrieval only. It does not generate answers and does not implement Milestone 3 RAG or chat.
+The Safety Assistant combines saved visual analysis with owner-scoped document retrieval and Groq responses. Answers include grounded citations and distinguish available evidence from insufficient evidence.
+
+## Runtime storage configuration
+
+By default, SQLite, ChromaDB, uploads, extracted text, and annotated results are stored below `milestone1`. Set `VIGILANTAI_DATA_DIR` to move those defaults under another root, or override individual paths with:
+
+- `VIGILANTAI_DATABASE_PATH`
+- `VIGILANTAI_RESULTS_DIR` and `VIGILANTAI_ANNOTATED_DIR`
+- `VIGILANTAI_MEDIA_UPLOAD_DIR` and `VIGILANTAI_DOCUMENT_UPLOAD_DIR`
+- `VIGILANTAI_EXTRACTED_DIR`
+- `VIGILANTAI_VECTOR_STORE_DIR`
+
+Relative storage paths resolve from the `milestone1` directory. `PPE_MODEL_PATH`, `FIREBASE_SA_KEY_PATH`, `FIREBASE_ADMIN_EMAIL`, `FIREBASE_ADMIN_UID`, and `GROQ_API_KEY` remain environment-based.
+
+## Render deployment
+
+The repository-root `render.yaml` selects `milestone1` as the service root, pins Python 3.13.3, starts one Uvicorn worker, configures `/api/health/live`, and places writable application data and the Hugging Face model cache under a persistent disk mounted at `/var/data/vigilantai`. Render only preserves files written under the mounted path, so keep every database, Chroma, upload, extraction, annotated-result, and model-cache path there. Set the Firebase/Groq values marked `sync: false` in the Render Dashboard; do not commit credentials. Upload the Firebase service-account JSON as a Render secret file and set `FIREBASE_SA_KEY_PATH=/etc/secrets/firebase-service-account.json` (or the matching uploaded filename). The deployment uses the tracked YOLO checkpoint via `PPE_MODEL_PATH`.
+
+The lightweight `/api/health/live` endpoint does not load YOLO or contact external services. `/api/health` retains the existing diagnostic response, including detector status.
 
 ## Tests
 
@@ -65,4 +85,4 @@ From the `milestone1` directory with the project environment activated:
 python -m pytest -q
 ```
 
-The extraction and indexing service tests use temporary documents and mocked persistence so they can be run without changing the project's SQLite database or ChromaDB. The complete application/API test suite also exercises live-path setup and should only be run against disposable, backed-up test data.
+The extraction and indexing service tests use temporary documents and mocked persistence. The complete application/API suite can initialize SQLite/ChromaDB and exercise local files; run it against disposable or backed-up data. The project acceptance run uses an isolated copy of `milestone1` and its data.

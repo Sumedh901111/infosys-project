@@ -1,0 +1,74 @@
+<!doctype html>
+<html lang="en">
+<head>
+    <meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+    <meta name="theme-color" content="#0a1116"><title>Safety Assistant | VigilantAI</title>
+    <link rel="stylesheet" href="/style.css?v=20261018-2"><link rel="stylesheet" href="/enterprise.css?v=20261108-1">
+    <script src="/auth.js?v=20261102-1" defer></script><script src="/app.js?v=20261112-1" defer></script>
+    <style>
+        .assistant-layout{display:grid;gap:20px}.assistant-panel{padding:22px}.assistant-form{display:grid;gap:18px}
+        .assistant-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:16px}
+        .assistant-form label{display:grid;gap:8px;color:#334155;font-size:12px;font-weight:650;letter-spacing:.02em}
+        .assistant-form input,.assistant-form select{width:100%;min-height:44px;padding:10px 12px;border:1px solid #385057;border-radius:6px;background:#0d171b;color:#edf7f4;font:inherit;letter-spacing:normal}
+        .assistant-form input:focus,.assistant-form select:focus{outline:2px solid #45d6bd;outline-offset:2px}
+        .assistant-form input[type=file]{padding:8px}.assistant-form small{color:#526174;font-weight:400;letter-spacing:normal;line-height:1.5}
+        .assistant-form .full{grid-column:1/-1}.assistant-muted{color:#526174!important}.assistant-status[data-state="loading"]{color:#245b83!important}.assistant-status[data-state="success"]{color:#176b4d!important}.assistant-status[data-state="warning"]{color:#80500b!important}.assistant-status[data-state="error"]{color:#a12f38!important}.assistant-section{margin-top:24px;padding-top:22px;border-top:1px solid #dce4ed}
+        .assistant-section>h2{margin:0 0 14px;color:#18395f;font-size:clamp(17px,2vw,21px);line-height:1.3;letter-spacing:.01em}
+        .assistant-answer-markdown{color:#1e293b;font-size:15px;line-height:1.78;overflow-wrap:anywhere}
+        .assistant-answer-markdown>*:first-child{margin-top:0}.assistant-answer-markdown>*:last-child{margin-bottom:0}
+        .assistant-answer-markdown h1,.assistant-answer-markdown h2,.assistant-answer-markdown h3,.assistant-answer-markdown h4,.assistant-answer-markdown h5,.assistant-answer-markdown h6{margin:1.25em 0 .5em;color:#18395f;line-height:1.35}
+        .assistant-answer-markdown h1{font-size:1.45em}.assistant-answer-markdown h2{font-size:1.3em}.assistant-answer-markdown h3{font-size:1.13em}.assistant-answer-markdown p{margin:.75em 0}
+        .assistant-answer-markdown strong{color:#172b45;font-weight:750}.assistant-answer-markdown em{color:#334e68}.assistant-answer-markdown code{padding:.12em .35em;border-radius:4px;background:#edf2f7;color:#18395f;font-size:.92em}
+        .assistant-answer-markdown ul,.assistant-answer-markdown ol{margin:.65em 0;padding-left:1.6em}.assistant-answer-markdown li{margin:.3em 0;padding-left:.2em}
+        .assistant-answer-markdown a{color:#145f9b;text-decoration:underline;text-underline-offset:2px}.assistant-answer-markdown hr{border:0;border-top:1px solid #cbd5e1;margin:1.2em 0}
+        .assistant-answer-markdown table{display:block;max-width:100%;overflow-x:auto;border-collapse:collapse;margin:1em 0;color:#1e293b}
+        .assistant-answer-markdown th,.assistant-answer-markdown td{min-width:100px;padding:9px 11px;border:1px solid #cbd5e1;text-align:left;vertical-align:top}
+        .assistant-answer-markdown th{background:#eaf2fa!important;color:#18395f!important;font-size:12px;font-weight:700;letter-spacing:normal;text-transform:none}.assistant-answer-markdown td{color:#1e293b!important;font-size:13px}.assistant-answer-markdown tbody tr:nth-child(even){background:#f8fafc}
+        .assistant-citation{display:inline-block;margin:0 .1em;padding:1px 6px;border:1px solid #8cb9aa;border-radius:999px;background:#e8f5ef;color:#145c43;font-size:.82em;font-weight:750;line-height:1.5;white-space:nowrap}
+        .assistant-evidence-json{margin:0;padding:14px;border:1px solid #cbd5e1;border-radius:6px;background:#f8fafc;color:#1e293b;font:12px/1.6 ui-monospace,SFMono-Regular,Menlo,monospace;white-space:pre-wrap;overflow-wrap:anywhere}
+        .assistant-source-group{margin:14px 0;padding:16px;border:1px solid #cbd5e1;border-radius:8px;background:#fff;box-shadow:0 4px 14px rgba(24,57,95,.06)}
+        .assistant-source-group>h3{margin:0;color:#18395f;font-size:16px;line-height:1.4;overflow-wrap:anywhere}.assistant-source-location{margin:5px 0 0;color:#405168;font-size:12px;font-weight:650}
+        .assistant-passage{margin-top:14px;padding:13px;border-left:3px solid #167c79;border-radius:0 5px 5px 0;background:#f8fafc}
+        .assistant-passage-meta{display:flex;align-items:center;flex-wrap:wrap;gap:8px;margin-bottom:8px;color:#334155;font-size:12px}
+        .assistant-zone-label{padding:3px 8px;border:1px solid #cbd5e1;border-radius:999px;background:#f1f5f9;color:#334155;font-size:10px;text-transform:capitalize}
+        .assistant-passage-text{margin:0;color:#1e293b;font-size:13px;line-height:1.7;white-space:pre-wrap;overflow-wrap:anywhere}
+        .assistant-empty-state{padding:14px;border:1px dashed #94a3b8;border-radius:6px;background:#f8fafc;color:#334155;line-height:1.6}
+        .assistant-image-preview-wrap{display:flex;align-items:flex-start;flex-wrap:wrap;gap:12px}.assistant-image-preview{display:block;max-width:100%;max-height:240px;border:1px solid #cbd5e1;border-radius:6px;background:#0a1116;object-fit:contain}
+        .assistant-output-image{display:grid;justify-items:start;gap:10px}.assistant-output-image img{display:block;max-width:100%;max-height:520px;border:1px solid #cbd5e1;border-radius:6px;background:#0a1116;object-fit:contain}
+        .assistant-result-list{display:grid;gap:8px;margin:0;padding-left:20px;color:#1e293b}.assistant-result-list li{padding:2px 0;color:#1e293b;line-height:1.55}.assistant-person-card{margin:10px 0;padding:14px;border:1px solid #cbd5e1;border-radius:7px;background:#fff;color:#1e293b}.assistant-person-card h3{margin:0 0 6px;color:#18395f;font-size:15px}.assistant-person-card p{margin:5px 0;color:#334155}.assistant-person-card li{margin:5px 0;color:#334155}.assistant-execution{margin-top:22px;color:#53647a;font-size:11px;line-height:1.6;overflow-wrap:anywhere}
+        .assistant-count-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(130px,1fr));gap:10px;margin:12px 0}
+        .assistant-count-card{padding:10px 12px;border:1px solid #cbd5e1;border-radius:6px;background:#f8fafc;display:grid;gap:3px}
+        .assistant-count-card span{color:#526174;font-size:11px;font-weight:600;text-transform:uppercase;letter-spacing:.02em}
+        .assistant-count-card strong{color:#18395f;font-size:19px;font-weight:750}
+        .assistant-status-pill{display:inline-block;padding:2px 7px;border-radius:4px;font-size:11px;font-weight:700;text-transform:capitalize;letter-spacing:.01em}
+        .assistant-status-pill.present{background:#e8f5ef;color:#145c43;border:1px solid #8cb9aa}
+        .assistant-status-pill.detected_below_threshold{background:#fef3c7;color:#92400e;border:1px solid #fcd34d}
+        .assistant-status-pill.ambiguous_association{background:#fffbeb;color:#b45309;border:1px solid #fde68a}
+        .assistant-status-pill.not_detected{background:#f1f5f9;color:#475569;border:1px solid #cbd5e1}
+        .assistant-status-pill.explicitly_missing{background:#fee2e2;color:#991b1b;border:1px solid #fca5a5}
+        .assistant-status-pill.insufficient_evidence{background:#f1f5f9;color:#64748b;border:1px solid #e2e8f0}
+        .assistant-unsupported-box{padding:12px 14px;border:1px solid #cbd5e1;border-left:4px solid #d97706;border-radius:5px;background:#fffbeb;margin:14px 0;color:#78350f;font-size:13px;line-height:1.55}
+        .assistant-unsupported-box strong{color:#92400e;font-weight:750}
+        .assistant-item-row{display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:8px;padding:6px 0;border-bottom:1px solid #edf2f7;font-size:13px}
+        .assistant-item-row:last-child{border-bottom:none}
+        .assistant-zone-badge{display:inline-block;padding:3px 9px;border-radius:999px;font-size:11px;font-weight:700}
+        .assistant-zone-badge.zone_match{background:#e8f5ef;color:#145c43;border:1px solid #8cb9aa}
+        .assistant-zone-badge.zone_mismatch{background:#fee2e2;color:#991b1b;border:1px solid #fca5a5}
+        .assistant-zone-badge.zone_not_specified{background:#f1f5f9;color:#475569;border:1px solid #cbd5e1}
+        @media(max-width:650px){.assistant-grid{grid-template-columns:1fr}.assistant-form .full{grid-column:auto}.assistant-panel{padding:16px}.assistant-answer-markdown{font-size:14px}.assistant-source-group{padding:12px}.assistant-passage{padding:10px}}
+    </style>
+</head>
+<body data-page="safety-assistant">
+<div class="app-shell"><aside class="side-rail"><a class="brand" href="/" aria-label="VigilantAI overview"><span class="brand-mark">V</span><span class="brand-copy"><strong>VigilantAI</strong><small>WORKPLACE SAFETY</small></span></a><nav class="primary-nav" aria-label="Main navigation"></nav><div class="rail-footer"><span class="status-dot"></span><span id="railStatus">Checking system</span></div></aside>
+<main class="page-main"><header class="page-head"><div><p class="kicker">WORKSPACE / SAFETY ASSISTANT</p><h1>Safety Assistant</h1><p class="page-summary">Ask your indexed safety documents, or add an image to combine policy evidence with PPE detections.</p></div><div class="system-pill" id="systemStatus" data-state="checking">Checking model status</div></header>
+<section class="assistant-layout"><div class="panel assistant-panel"><form id="assistantForm" class="assistant-form">
+<label>Question<input id="assistantQuery" required maxlength="2000" placeholder="What PPE is required in the fabrication zone?"></label>
+<div class="assistant-grid"><label>Workplace image (optional)<input id="assistantImage" type="file" accept="image/jpeg,image/png,image/webp,.jpg,.jpeg,.png,.webp"><small class="assistant-muted">Image upload runs YOLOv8 PPE inspection. Zone is never inferred from the image.</small></label>
+<label>Workplace zone (optional)<input id="assistantZone" maxlength="120" placeholder="e.g. Fabrication Zone"><small class="assistant-muted">Used only as a user-supplied policy context.</small></label>
+<label>Document repository<select id="assistantRepository"><option value="">All repositories</option></select></label>
+<label>Document category<select id="assistantCategory"><option value="">All categories</option><option>SOPs</option><option>Safety Manuals</option><option>Inspection Reports</option><option>Audit Reports</option><option>Policies and Guidelines</option><option>Training Documents</option><option>Other Documents</option></select></label>
+<label>Top retrieved passages<input id="assistantTopK" type="number" min="1" max="10" value="5"></label></div>
+<div id="assistantImagePreviewWrap" class="assistant-image-preview-wrap full" hidden><img id="assistantImagePreview" class="assistant-image-preview" alt="Selected workplace image preview"><button id="assistantImageClear" class="button button-muted" type="button">Remove image</button></div>
+<div class="policy-actions"><button id="assistantSubmit" class="button button-primary" type="submit">Ask Safety Assistant</button><button id="assistantClear" class="button button-muted" type="button">Clear</button><span id="assistantStatus" class="assistant-muted assistant-status" data-state="ready" role="status" aria-live="polite">Ready</span></div></form></div>
+<section id="assistantOutput" class="panel assistant-panel" hidden aria-live="polite"></section></section><footer class="page-footer">VigilantAI · Multimodal RAG & Agentic Workflows</footer></main></div>
+</body></html>

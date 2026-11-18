@@ -7,6 +7,7 @@
     <title>VigilantAI | Workplace Safety</title>
     <link rel="stylesheet" href="/style.css?v=20261018-2">
     <link rel="stylesheet" href="/enterprise.css?v=20261103-1">
+    <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.8/dist/chart.umd.min.js" defer></script>
     <script src="/auth.js?v=20261102-1" defer></script>
     <script src="/app.js?v=20261102-1" defer></script>
 </head>
@@ -32,21 +33,33 @@
                     <p class="hero-kicker"><span class="live-indicator"></span> MEDIA-BASED PPE REVIEW</p>
                     <h2>Smarter workplace safety through AI.</h2>
                     <p>Submit an image or video for validation and, when a compatible PPE model is configured, computer-vision analysis.</p>
-                    <div class="hero-actions"><a class="button button-primary" href="/upload">Analyze media <span aria-hidden="true">→</span></a><a class="button button-glass" href="/visual-policy">Visual policy analysis</a><a class="button button-glass" href="/documents">Open document intelligence</a></div>
+                    <div class="hero-actions"><a class="button button-primary" href="/upload">Analyze media <span aria-hidden="true">→</span></a><a class="button button-glass" href="/safety-assistant">Ask Safety Assistant</a><a class="button button-glass" href="/documents">Open document intelligence</a></div>
                     <p class="image-caption">Illustrative workplace image · not a live camera feed</p>
                 </div>
                 <div class="hero-corner-note"><span class="corner-line"></span><span>VISION SYSTEM<br>MEDIA INPUT</span></div>
             </section>
             <section class="metric-grid home-metric-grid" aria-label="Workspace metrics" aria-live="polite">
-                <article class="metric"><span>Uploaded documents</span><strong id="homeDocuments">--</strong><small>Current workspace</small></article>
-                <article class="metric"><span>Processed documents</span><strong id="homeProcessed">--</strong><small>Text extraction completed</small></article>
-                <article class="metric"><span>Indexed documents</span><strong id="homeIndexed">--</strong><small>Available for retrieval</small></article>
-                <article class="metric"><span>Indexed chunks</span><strong id="homeChunks">--</strong><small>Persistent knowledge index</small></article>
-                <article class="metric"><span>PPE detections</span><strong id="homeDetections">--</strong><small>Saved analytics records</small></article>
-                <article class="metric"><span>Safety violation signals</span><strong id="homeViolations">--</strong><small>From configured safety rules</small></article>
-                <article class="metric"><span>PPE model</span><strong id="homeModelState">Checking</strong><small>Current API availability</small></article>
+                <article class="metric"><span>Completed analyses</span><strong id="homeAnalyses">--</strong><small>Persisted successful records</small></article>
+                <article class="metric"><span>People detected</span><strong id="homePeople">--</strong><small>Saved person detections; repeated video frames count separately</small></article>
+                <article class="metric"><span>Confirmed PPE violations</span><strong id="homeViolations">--</strong><small>Explicit missing-PPE evidence in saved assessments</small></article>
+                <article class="metric"><span>Uploaded documents</span><strong id="homeDocuments">--</strong><small>Documents owned by this account</small></article>
             </section>
             <p id="dashboardMetricsNotice" class="notice error" role="status" hidden></p>
+            <section class="section-block dashboard-quick-actions" aria-labelledby="quickActionsHeading">
+                <div class="section-heading"><div><p class="kicker">SHORTCUTS</p><h2 id="quickActionsHeading">Quick actions</h2></div></div>
+                <div class="quick-action-grid">
+                    <a class="quick-action-card" href="/upload"><span class="quick-action-icon" aria-hidden="true">＋</span><strong>Analyze media</strong><small>Start an image or video PPE review</small></a>
+                    <a class="quick-action-card" href="/documents"><span class="quick-action-icon" aria-hidden="true">▤</span><strong>Manage documents</strong><small>Upload or search safety documents</small></a>
+                    <a class="quick-action-card" href="/safety-assistant"><span class="quick-action-icon" aria-hidden="true">✳</span><strong>Ask Safety Assistant</strong><small>Get answers grounded in your records</small></a>
+                    <a class="quick-action-card" href="/reports.html"><span class="quick-action-icon" aria-hidden="true">▧</span><strong>Open reports</strong><small>Review analyses and download PDFs</small></a>
+                </div>
+            </section>
+            <section class="chart-grid dashboard-chart-grid" aria-label="Saved workplace safety analytics">
+                <article class="panel chart-panel"><div class="panel-heading"><div><p class="kicker">PPE DETECTIONS</p><h2>Detection distribution</h2></div><a class="text-link" href="/analytics">Analytics →</a></div><p id="dashboardPpeContext" class="chart-context">Loading saved detection records…</p><div class="chart-canvas-wrap"><canvas id="dashboardPpeChart" role="img" aria-label="PPE detections by category"></canvas><p id="dashboardPpeEmpty" class="chart-empty" hidden>No saved PPE detections yet.</p></div></article>
+                <article class="panel chart-panel"><div class="panel-heading"><div><p class="kicker">SAFETY ASSESSMENTS</p><h2>Confirmed violation distribution</h2></div><a class="text-link" href="/analytics">Analytics →</a></div><p id="dashboardViolationContext" class="chart-context">Loading saved assessment records…</p><div class="chart-canvas-wrap"><canvas id="dashboardViolationChart" role="img" aria-label="Confirmed PPE violations by category"></canvas><p id="dashboardViolationEmpty" class="chart-empty" hidden>No confirmed PPE violations in saved assessments.</p></div></article>
+                <article class="panel chart-panel dashboard-history-panel"><div class="panel-heading"><div><p class="kicker">ANALYSIS HISTORY</p><h2>Completed analyses over time</h2></div><a class="text-link" href="/analytics">View analytics →</a></div><p id="dashboardHistoryContext" class="chart-context">Loading saved analysis history…</p><div class="chart-canvas-wrap"><canvas id="dashboardHistoryChart" role="img" aria-label="Completed analyses per day"></canvas><p id="dashboardHistoryEmpty" class="chart-empty" hidden>No completed analyses recorded yet.</p></div></article>
+            </section>
+            <p id="dashboardChartNotice" class="notice error" role="status" hidden></p>
             <section class="section-block">
                 <div class="section-heading"><div><p class="kicker">PROCESS</p><h2>From media to review</h2></div><a class="text-link" href="/workflow">Explore workflow <span aria-hidden="true">→</span></a></div>
                 <ol class="process-strip">
@@ -59,7 +72,7 @@
             </section>
             <section class="section-block activity-section">
                 <div class="section-heading"><div><p class="kicker">RECENT RECORDS</p><h2>Latest analysis activity</h2></div><a class="text-link" href="/reports.html">All reports <span aria-hidden="true">→</span></a></div>
-                <div class="panel activity-panel"><div class="table-wrap"><table><thead><tr><th>Media</th><th>Type</th><th>Submitted</th><th>Status</th><th></th></tr></thead><tbody id="recentActivity"><tr><td colspan="5">Loading recent activity...</td></tr></tbody></table></div><div id="recentEmpty" class="empty-inline" hidden><span class="empty-mark">—</span><div><strong>No analyses yet</strong><p>Upload an image or video to begin. This list is populated from saved backend records.</p></div><a class="text-link" href="/upload">Upload media <span aria-hidden="true">→</span></a></div></div></div>
+                <div class="panel activity-panel"><div class="table-wrap"><table><thead><tr><th>Media</th><th>Type</th><th>Submitted</th><th>Status</th><th></th></tr></thead><tbody id="recentActivity"><tr><td colspan="5">Loading recent activity...</td></tr></tbody></table></div><div id="recentEmpty" class="empty-inline" hidden><span class="empty-mark">—</span><div><strong>No analyses yet</strong><p>Upload an image or video to begin. This list is populated from saved backend records.</p></div><a class="text-link" href="/upload">Upload media <span aria-hidden="true">→</span></a></div></div>
             </section>
             <footer class="page-footer">VigilantAI · Workplace PPE review · No live feeds or simulated detections</footer>
         </main>

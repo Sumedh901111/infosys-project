@@ -5,8 +5,7 @@ import cv2
 from fastapi import HTTPException, UploadFile
 from PIL import Image
 
-BASE_DIR = Path(__file__).resolve().parents[2]
-UPLOAD_DIR = BASE_DIR / "uploads"
+from backend.config import MEDIA_UPLOAD_DIR as UPLOAD_DIR
 MAX_FILE_SIZE = 50 * 1024 * 1024
 
 IMAGE_FORMATS = {

@@ -114,7 +114,7 @@ def extract_zone_references(text: str, metadata: dict | None = None) -> list[str
     # explicit named forms such as "Construction Zone" and "Fabrication Area".
     patterns = [
         r"\bZone(?!s\b)\s*[-_:]*\s*([A-Za-z0-9]+)(?:\s*[-–—]\s*([A-Za-z][A-Za-z0-9]*))?\b",
-        r"\b([A-Za-z][A-Za-z0-9]*)\s+(Zone|Area)\b",
+        r"\b([A-Za-z][A-Za-z0-9]*)\s+(Zone|Area)(?:\s+([A-Z]|[0-9]+))?\b",
         r"\b(?:Bay|Sector|Building)\s*[-_:]*\s*([A-Za-z0-9]+)\b",
     ]
 
@@ -125,7 +125,7 @@ def extract_zone_references(text: str, metadata: dict | None = None) -> list[str
             full_str = match.group(0).strip()
             if pattern.startswith(r"\bZone") and match.group(1).casefold() in GENERIC_ZONE_WORDS:
                 continue
-            if match.lastindex == 2 and match.group(2).casefold() in {"zone", "area"}:
+            if match.lastindex and match.group(2) and match.group(2).casefold() in {"zone", "area"}:
                 if match.group(1).casefold() in GENERIC_ZONE_WORDS:
                     continue
             label = re.sub(r"[,.:;]+$", "", full_str).strip()

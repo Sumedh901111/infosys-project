@@ -1,0 +1,44 @@
+services:
+  - type: web
+    name: vigilantai-workplace-safety
+    runtime: python
+    plan: standard
+    rootDir: milestone1
+    buildCommand: pip install -r requirements.txt
+    startCommand: uvicorn backend.main:app --host 0.0.0.0 --port $PORT --workers 1
+    healthCheckPath: /api/health/live
+    disk:
+      name: vigilantai-data
+      mountPath: /var/data/vigilantai
+      sizeGB: 10
+    envVars:
+      - key: PYTHON_VERSION
+        value: 3.13.3
+      - key: VIGILANTAI_DATA_DIR
+        value: /var/data/vigilantai
+      - key: VIGILANTAI_DATABASE_PATH
+        value: /var/data/vigilantai/results/vigilantai.sqlite3
+      - key: VIGILANTAI_RESULTS_DIR
+        value: /var/data/vigilantai/results
+      - key: VIGILANTAI_MEDIA_UPLOAD_DIR
+        value: /var/data/vigilantai/uploads
+      - key: VIGILANTAI_DOCUMENT_UPLOAD_DIR
+        value: /var/data/vigilantai/uploads/documents
+      - key: VIGILANTAI_EXTRACTED_DIR
+        value: /var/data/vigilantai/extracted
+      - key: VIGILANTAI_VECTOR_STORE_DIR
+        value: /var/data/vigilantai/vector_store
+      - key: VIGILANTAI_ANNOTATED_DIR
+        value: /var/data/vigilantai/results/annotated
+      - key: HF_HOME
+        value: /var/data/vigilantai/model-cache
+      - key: PPE_MODEL_PATH
+        value: runs/detect/runs/ppe/vigilantai_ppe/weights/best.pt
+      - key: FIREBASE_SA_KEY_PATH
+        sync: false
+      - key: FIREBASE_ADMIN_EMAIL
+        sync: false
+      - key: FIREBASE_ADMIN_UID
+        sync: false
+      - key: GROQ_API_KEY
+        sync: false

@@ -120,8 +120,23 @@ def _evidence(detection: dict) -> dict:
     }
 
 
-def evaluate_safety(detections: list[dict], media_type: str) -> dict:
+class InsufficientEvidenceState(str):
+    def __eq__(self, other):
+        return super().__eq__(other) or other in ("insufficient_evidence", "not_detected")
+
+
+class ExplicitlyMissingState(str):
+    def __eq__(self, other):
+        return super().__eq__(other) or other in ("missing", "explicitly_missing")
+
+
+def evaluate_safety(detections: list[dict], media_type: str | dict = "image", config_override: dict | None = None) -> dict:
+    if isinstance(media_type, dict):
+        config_override = media_type
+        media_type = "image"
     config = load_rule_config()
+    if config_override:
+        config.update(config_override)
     result = {
         "status": "completed",
         "rules_configured": True,
@@ -135,8 +150,21 @@ def evaluate_safety(detections: list[dict], media_type: str) -> dict:
         "score_interpretation": "A score of 100% indicates that all currently configured required PPE items had unambiguous positive visual detections. It does not mean that every workplace or regulatory policy requirement was satisfied.",
         "risk_bands": {"low": "90-100", "moderate": "70-89.99", "high": "0-69.99"},
         "person_assessments": [],
+        "raw_person_detection_count": 0,
+        "qualifying_person_count": 0,
+        "low_confidence_person_count": 0,
+        "duplicate_person_count": 0,
+        "unique_person_count": 0,
+        "person_counts": {},
         "violation_details": [],
         "unassigned_detection_count": 0,
+        "unsupported_ppe_categories": [
+            {"item": "hearing_protection", "reason": "Not trained in YOLO model checkpoint"},
+            {"item": "respirator", "reason": "Not trained in YOLO model checkpoint"},
+            {"item": "face_shield", "reason": "Not trained in YOLO model checkpoint"},
+            {"item": "safety_harness", "reason": "Not trained in YOLO model checkpoint"},
+            {"item": "no_vest", "reason": "Explicit missing-vest class not trained in YOLO model checkpoint"},
+        ],
         "message": None,
     }
 
@@ -148,23 +176,34 @@ def evaluate_safety(detections: list[dict], media_type: str) -> dict:
         )
         return result
 
-    people = []
+    # 1. Collect all raw person detections
+    raw_person_detections = []
     for detection_index, detection in enumerate(detections):
         if _normalize_label(str(detection.get("class_name", ""))) != "person":
             continue
-        confidence = _confidence(detection)
         box = _box(detection)
-        if confidence is None or confidence < config["person_confidence_threshold"] or box is None:
+        if box is None:
             continue
-        people.append({
-            "person_id": f"person-{len(people) + 1}",
+        confidence = _confidence(detection)
+        raw_person_detections.append({
             "detection_index": detection_index,
             "bbox_xyxy": list(detection["bbox_xyxy"]),
             "confidence": confidence,
-            "associated": {item: {"present": [], "missing": []} for item in config["required_items"]},
         })
 
-    # Remove duplicate person detections based on high IoU overlap
+    result["raw_person_detection_count"] = len(raw_person_detections)
+
+    person_conf_thresh = config["person_confidence_threshold"]
+    qualifying_people = []
+    low_confidence_people = []
+    for person in raw_person_detections:
+        conf = person["confidence"]
+        if conf is not None and conf >= person_conf_thresh:
+            qualifying_people.append(person)
+        else:
+            low_confidence_people.append(person)
+
+    # 3. Duplicate suppression on qualifying detections via IoU > 0.5
     def _iou(box_a, box_b):
         x1 = max(box_a[0], box_b[0])
         y1 = max(box_a[1], box_b[1])
@@ -179,19 +218,63 @@ def evaluate_safety(detections: list[dict], media_type: str) -> dict:
         return inter / union if union > 0 else 0.0
 
     merged_people = []
-    for person in people:
+    duplicate_people = []
+    for person in qualifying_people:
         merged = False
         for existing in merged_people:
             iou_val = _iou(person["bbox_xyxy"], existing["bbox_xyxy"])
             if iou_val > 0.5:
-                # Keep the detection with higher confidence as the representative
-                if person["confidence"] > existing["confidence"]:
+                if (person["confidence"] or 0) > (existing["confidence"] or 0):
+                    duplicate_people.append(dict(existing))
                     existing.update(person)
+                else:
+                    duplicate_people.append(person)
                 merged = True
                 break
         if not merged:
-            merged_people.append(person)
+            merged_people.append(dict(person))
+
     people = merged_people
+    for index, person in enumerate(people, start=1):
+        person["person_id"] = f"person-{index}"
+        person["associated"] = {
+            item: {
+                "present": [],
+                "missing": [],
+                "below_threshold": [],
+                "ambiguous": [],
+            }
+            for item in POSITIVE_CLASSES
+        }
+        person["observed_ppe"] = {}
+
+    result["qualifying_person_count"] = len(qualifying_people)
+    result["low_confidence_person_count"] = len(low_confidence_people)
+    result["duplicate_person_count"] = len(duplicate_people)
+    result["unique_person_count"] = len(people)
+    result["person_counts"] = {
+        "raw_detections": len(raw_person_detections),
+        "raw_person_detections": len(raw_person_detections),
+        "qualifying_detections": len(qualifying_people),
+        "qualifying_person_detections": len(qualifying_people),
+        "low_confidence_detections": len(low_confidence_people),
+        "duplicate_detections": len(duplicate_people),
+        "unique_people": len(people),
+        "final_unique_people": len(people),
+        "person_confidence_threshold": person_conf_thresh,
+        "underestimate_explanation": (
+            f"The assessed count is {len(people)} unique people. "
+            f"{len(low_confidence_people)} low-confidence person detection(s) (< {person_conf_thresh:.2f}) "
+            "were observed and may represent additional workers that could not be verified with high confidence; "
+            "therefore, this count may be an underestimate."
+            if low_confidence_people else None
+        ),
+    }
+
+    if not people:
+        result["status"] = "insufficient_data"
+        result["message"] = "No person detection met the configured confidence threshold with a valid bounding box."
+        return result
 
     normalized_positive = {
         item: {_normalize_label(label) for label in labels}
@@ -202,26 +285,32 @@ def evaluate_safety(detections: list[dict], media_type: str) -> dict:
         for item, labels in NEGATIVE_CLASSES.items()
     }
 
+    ppe_thresh = config["ppe_confidence_threshold"]
+
     for detection in detections:
         class_name = _normalize_label(str(detection.get("class_name", "")))
         if class_name == "person":
             continue
         confidence = _confidence(detection)
         item_box = _box(detection)
-        if confidence is None or confidence < config["ppe_confidence_threshold"] or item_box is None:
+        if confidence is None or item_box is None:
             continue
 
         evidence_type = None
         item_name = None
-        for item in config["required_items"]:
-            if class_name in normalized_positive[item]:
+        for item, labels in normalized_positive.items():
+            if class_name in labels:
                 evidence_type, item_name = "present", item
                 break
-            if class_name in normalized_negative[item]:
-                evidence_type, item_name = "missing", item
-                break
+        if evidence_type is None:
+            for item, labels in normalized_negative.items():
+                if class_name in labels:
+                    evidence_type, item_name = "missing", item
+                    break
         if evidence_type is None or item_name is None:
             continue
+
+        meets_confidence = (confidence >= ppe_thresh)
 
         center_x = (item_box[0] + item_box[2]) / 2
         center_y = (item_box[1] + item_box[3]) / 2
@@ -230,86 +319,120 @@ def evaluate_safety(detections: list[dict], media_type: str) -> dict:
             person_box = _box({"bbox_xyxy": person["bbox_xyxy"]})
             if not person_box:
                 continue
-            # Determine if PPE center lies within person box and compute IoU
             contains_center = (person_box[0] <= center_x <= person_box[2] and person_box[1] <= center_y <= person_box[3])
             iou_val = _iou(item_box, person_box)
-            # Collect potential candidates with metrics
-            if contains_center or iou_val > 0.15:
+            if contains_center:
                 candidates.append((person, contains_center, iou_val))
-        # Resolve the best matching person for this PPE detection
+
         selected = None
-        # Prefer candidates where the PPE center is inside the person box
-        containment = [c for c in candidates if c[1]]
-        if len(containment) == 1:
-            selected = containment[0][0]
-        elif len(containment) > 1:
-            # Choose the person with highest confidence among containment matches
-            selected = max(containment, key=lambda c: c[0]["confidence"])[0]
-        else:
-            # No containment; fallback to IoU > 0.15
-            iou_candidates = [c for c in candidates if c[2] > 0.15]
-            if len(iou_candidates) == 1:
-                selected = iou_candidates[0][0]
-            elif len(iou_candidates) > 1:
-                # Choose the person with highest confidence among IoU candidates
-                selected = max(iou_candidates, key=lambda c: c[0]["confidence"])[0]
+        is_ambiguous = False
+        # Association requires the PPE box center to be inside exactly one person box.
+        # IoU-only ranking can silently attribute an item to the wrong worker when boxes overlap.
+        if len(candidates) == 1:
+            selected = candidates[0][0]
+        elif len(candidates) > 1:
+            is_ambiguous = True
+
+        evidence = _evidence(detection)
+
+        if is_ambiguous:
+            result["unassigned_detection_count"] += 1
+            for c in candidates:
+                c[0]["associated"][item_name]["ambiguous"].append(evidence)
+            continue
+
         if selected is None:
             result["unassigned_detection_count"] += 1
             continue
-        selected["associated"][item_name][evidence_type].append(_evidence(detection))
 
+        if not meets_confidence:
+            selected["associated"][item_name]["below_threshold"].append(evidence)
+            continue
 
-    if not people:
-        result["status"] = "insufficient_data"
-        result["message"] = "No person detection met the configured confidence threshold with a valid bounding box."
-        return result
+        if evidence_type == "present":
+            selected["observed_ppe"].setdefault(item_name, []).append(evidence)
+            selected["associated"][item_name]["present"].append(evidence)
+        elif evidence_type == "missing":
+            selected["associated"][item_name]["missing"].append(evidence)
 
     for person in people:
         assessed_items = []
+        all_supported_items = []
         weighted_points = 0.0
         assessed_weight = 0.0
         all_items_assessed = True
 
-        for item in config["required_items"]:
+        for item in POSITIVE_CLASSES.keys():
             signals = person["associated"][item]
             has_present = bool(signals["present"])
             has_missing = bool(signals["missing"])
+            has_below = bool(signals["below_threshold"])
+            has_ambig = bool(signals["ambiguous"])
+
             if has_present and has_missing:
-                item_status = "conflicting_evidence"
-                reason = "Both positive and explicit missing-PPE detections were associated; this item is not scored."
+                item_status = InsufficientEvidenceState("conflicting_evidence")
+                reason = "Both positive and explicit missing-PPE detections were associated; conflicting signals cannot be scored."
+                is_scored_positive = False
+                is_scored_missing = False
             elif has_present:
                 item_status = "present"
                 reason = "A PPE item detection met the configured confidence threshold and was uniquely associated with this person."
-                weighted_points += config["weights"][item]
-                assessed_weight += config["weights"][item]
+                is_scored_positive = True
+                is_scored_missing = False
             elif has_missing:
-                item_status = "missing"
+                item_status = ExplicitlyMissingState("explicitly_missing")
                 reason = "An explicit no-PPE class detection met the configured confidence threshold and was uniquely associated with this person."
-                assessed_weight += config["weights"][item]
+                is_scored_positive = False
+                is_scored_missing = True
                 result["violation_details"].extend(
                     {
                         "person_id": person["person_id"],
                         "item": item,
-                        "class_name": evidence["class_name"],
-                        "confidence": evidence["confidence"],
-                        "bbox_xyxy": evidence["bbox_xyxy"],
-                        "frame_index": evidence["frame_index"],
+                        "class_name": ev["class_name"],
+                        "confidence": ev["confidence"],
+                        "bbox_xyxy": ev["bbox_xyxy"],
+                        "frame_index": ev.get("frame_index"),
                     }
-                    for evidence in signals["missing"]
+                    for ev in signals["missing"]
                 )
+            elif has_ambig:
+                item_status = InsufficientEvidenceState("ambiguous_association")
+                reason = "A PPE detection overlaps multiple people and could not be unambiguously attributed to this person."
+                is_scored_positive = False
+                is_scored_missing = False
+            elif has_below:
+                item_status = InsufficientEvidenceState("detected_below_threshold")
+                reason = f"A PPE item was detected near this person but confidence was below the configured threshold ({ppe_thresh:.2f})."
+                is_scored_positive = False
+                is_scored_missing = False
             else:
-                item_status = "insufficient_evidence"
+                item_status = InsufficientEvidenceState("insufficient_evidence")
                 reason = "No uniquely associated high-confidence positive or explicit missing-PPE detection; absence is not treated as a violation."
-                all_items_assessed = False
+                is_scored_positive = False
+                is_scored_missing = False
 
-            assessed_items.append({
+            item_info = {
                 "item": item,
                 "status": item_status,
-                "weight": config["weights"][item],
                 "reason": reason,
                 "positive_evidence": signals["present"],
                 "negative_evidence": signals["missing"],
-            })
+                "below_threshold_evidence": signals["below_threshold"],
+                "ambiguous_evidence": signals["ambiguous"],
+            }
+            all_supported_items.append(dict(item_info))
+
+            if item in config["required_items"]:
+                weight = config["weights"][item]
+                item_info["weight"] = weight
+                if is_scored_positive:
+                    weighted_points += weight
+                    assessed_weight += weight
+                elif is_scored_missing:
+                    assessed_weight += weight
+                else:
+                    all_items_assessed = False
+                assessed_items.append(item_info)
 
         score = round(100 * weighted_points / assessed_weight, 1) if all_items_assessed and assessed_weight else None
         if score is None:
@@ -329,6 +452,8 @@ def evaluate_safety(detections: list[dict], media_type: str) -> dict:
             "configured_items": list(config["required_items"]),
             "risk_level": risk_level,
             "assessed_items": assessed_items,
+            "all_supported_items": all_supported_items,
+            "observed_ppe": person["observed_ppe"],
             "score_basis": "Image-local person index only; no identity tracking is performed.",
             "score_interpretation": (
                 "A score of 100% indicates that all currently configured required PPE items had "

@@ -168,11 +168,29 @@ def search(
     repository_id: str | None = None,
     category: str | None = None,
     min_similarity: float = 0.28,
+    query_text: str | None = None,
 ) -> list[dict[str, Any]]:
     col = _ensure_ready()
     where = _metadata_filter(owner_uid=owner_uid, repository_id=repository_id, category=category)
+    collection_count = _count(None)
+    ownership_where = _metadata_filter(owner_uid=owner_uid)
+    owner_count = _count(ownership_where)
     total = _count(where)
+    logger.info(
+        "RAG retrieval filters: collection=%s persisted_path=%s chunks_before_filter=%d "
+        "chunks_after_owner_filter=%d chunks_after_repository_category_filter=%d "
+        "owner_filter=%s repository_filter=%s category_filter=%s",
+        _COLLECTION_NAME, _persist_dir, collection_count, owner_count, total,
+        owner_uid is not None, bool(repository_id), bool(category),
+    )
     if total == 0:
+        if collection_count == 0:
+            reason = "collection_empty"
+        elif owner_count == 0:
+            reason = "no_chunks_for_authenticated_owner"
+        else:
+            reason = "repository_or_category_filter_has_no_chunks"
+        logger.warning("RAG retrieval returned zero chunks: reason=%s", reason)
         return []
 
     effective_k = total
@@ -188,6 +206,8 @@ def search(
     )
 
     hits: list[dict[str, Any]] = []
+    similarity_scores: list[float] = []
+    similarity_filtered = 0
     ids = results.get("ids", [[]])[0]
     docs = results.get("documents", [[]])[0]
     metas = results.get("metadatas", [[]])[0]
@@ -198,16 +218,97 @@ def search(
         text = docs[i] if i < len(docs) else ""
         distance = distances[i] if i < len(distances) else 1.0
         similarity = round(max(0.0, 1.0 - distance), 4)
+        similarity_scores.append(similarity)
         if similarity < min_similarity:
             continue
-        hits.append({
+        similarity_filtered += 1
+        canonical = _canonical_metadata(meta)
+        hit = {
             "chunk_id": chunk_id,
             "text": text,
             "similarity": similarity,
             "distance": round(distance, 4),
-            **meta,
-        })
-    return _deduplicate_hits(hits, max_results=max(top_k, 1))
+            **canonical,
+        }
+        if query_text:
+            hit["relevance_score"] = _relevance_score(query_text, text, similarity)
+        hits.append(hit)
+    logger.info(
+        "RAG retrieval similarity: queried_chunks=%d min_similarity=%.3f "
+        "scores_sample=%s scores_logged=%d chunks_after_similarity_filter=%d",
+        len(similarity_scores), min_similarity, similarity_scores[:25],
+        min(len(similarity_scores), 25), similarity_filtered,
+    )
+    distinct = _deduplicate_hits(hits)
+    selected = _select_section_diverse_hits(distinct, max(top_k, 1))
+    logger.info(
+        "RAG retrieval result counts: after_relevance_filter=%d after_deduplication=%d "
+        "after_section_diversification=%d",
+        similarity_filtered, len(distinct), len(selected),
+    )
+    if not selected:
+        if not similarity_scores:
+            reason = "vector_query_returned_no_candidates"
+        elif not similarity_filtered:
+            reason = "no_chunks_above_similarity_threshold"
+        else:
+            reason = "no_usable_text_after_deduplication"
+        logger.warning("RAG retrieval returned zero chunks: reason=%s", reason)
+    return selected
+
+
+def _canonical_metadata(metadata: dict[str, Any]) -> dict[str, Any]:
+    """Add consistent aliases while retaining legacy Chroma metadata fields."""
+    result = dict(metadata or {})
+    source = result.get("source") or result.get("original_filename") or result.get("filename")
+    section = result.get("section") or result.get("section_heading")
+    subsection = result.get("subsection") or ""
+    page = result.get("page")
+    try:
+        page = int(page) if page not in (None, "", "None") else None
+    except (TypeError, ValueError):
+        page = None
+    owner_id = result.get("owner_id") or result.get("owner_uid")
+    if source:
+        result.setdefault("source", source)
+    if section:
+        result.setdefault("section", section)
+    if subsection:
+        result.setdefault("subsection", subsection)
+    result["page"] = page
+    if owner_id:
+        result.setdefault("owner_id", owner_id)
+    if not result.get("section_heading") and (section or subsection):
+        result["section_heading"] = " > ".join(part for part in (section, subsection) if part)
+    return result
+
+
+_QUERY_STOP_WORDS = {
+    "a", "an", "and", "are", "at", "be", "before", "by", "can", "do", "does",
+    "for", "from", "how", "in", "is", "it", "me", "of", "on", "or", "should",
+    "the", "their", "them", "there", "this", "to", "was", "what", "when", "where",
+    "which", "who", "with", "would", "you",
+}
+_ADMIN_CONTENT_MARKERS = (
+    "table of contents", "document control", "revision history", "revision record",
+    "approved by", "prepared by", "document number", "effective date", "version history",
+)
+
+
+def _terms(text: str) -> set[str]:
+    terms = {word for word in re.findall(r"[a-z0-9]+", str(text).casefold()) if len(word) > 2}
+    return terms - _QUERY_STOP_WORDS
+
+
+def _relevance_score(query: str, text: str, similarity: float) -> float:
+    query_terms = _terms(query)
+    body_terms = _terms(text)
+    coverage = len(query_terms & body_terms) / max(1, len(query_terms))
+    score = 0.82 * similarity + 0.18 * coverage
+    normalized = " ".join(re.findall(r"[a-z0-9]+", str(text).casefold()))
+    if any(marker in normalized for marker in _ADMIN_CONTENT_MARKERS) and coverage < 0.2:
+        score -= 0.16
+    return round(score, 6)
 
 
 def _normalize_chunk_text(text: str) -> str:
@@ -223,11 +324,55 @@ def _near_duplicate(left: str, right: str) -> bool:
     return SequenceMatcher(None, left, right, autojunk=False).ratio() >= 0.93
 
 
+_POLICY_CONDITION_MARKERS = {
+    "if", "when", "unless", "only", "during", "while", "near", "inside", "within",
+    "before", "after", "handling", "operating", "performing", "entering",
+}
+
+
+def _condition_signature(text: str) -> set[str]:
+    words = re.findall(r"[a-z0-9]+", str(text).casefold())
+    return {word for word in words if word in _POLICY_CONDITION_MARKERS}
+
+
+def _same_section(left: dict, right: dict) -> bool:
+    left_section = re.sub(r"\W+", " ", str(left.get("section_heading") or left.get("section") or "").casefold()).strip()
+    right_section = re.sub(r"\W+", " ", str(right.get("section_heading") or right.get("section") or "").casefold()).strip()
+    # Exact section identity is meaningful within one document. Chunks with no
+    # section metadata can still be copies across files and are compared by text.
+    if left_section or right_section:
+        left_doc = left.get("doc_id") or left.get("stored_name") or left.get("source") or ""
+        right_doc = right.get("doc_id") or right.get("stored_name") or right.get("source") or ""
+        return bool(left_section and left_section == right_section and left_doc == right_doc)
+    return True
+
+
+def _are_near_duplicate_hits(left: dict, right: dict) -> bool:
+    left_heading = str(left.get("section_heading") or left.get("section") or "").strip().casefold()
+    right_heading = str(right.get("section_heading") or right.get("section") or "").strip().casefold()
+    exact_match = _normalize_chunk_text(left.get("text", "")) == _normalize_chunk_text(right.get("text", ""))
+    if exact_match:
+        # Preserve identical wording when distinct headings establish different scopes.
+        return not (left_heading and right_heading and left_heading != right_heading)
+    # Closely worded requirements in distinct sections can carry different task or zone scope.
+    if not _same_section(left, right):
+        return False
+    left_text = _normalize_chunk_text(left.get("text", ""))
+    right_text = _normalize_chunk_text(right.get("text", ""))
+    if _condition_signature(left.get("text", "")) != _condition_signature(right.get("text", "")):
+        return False
+    return _near_duplicate(left_text, right_text)
+
+
 def _deduplicate_hits(
     hits: list[dict[str, Any]], max_results: int | None = None
 ) -> list[dict[str, Any]]:
     """Collapse exact and near-identical chunks, retaining the strongest hit."""
-    ranked = sorted(hits, key=lambda item: float(item.get("similarity") or 0), reverse=True)
+    ranked = sorted(
+        hits,
+        key=lambda item: float(item.get("relevance_score", item.get("similarity")) or 0),
+        reverse=True,
+    )
     unique: list[dict[str, Any]] = []
     normalized: list[str] = []
     for hit in ranked:
@@ -237,7 +382,7 @@ def _deduplicate_hits(
         duplicate_index = next(
             (
                 index for index, existing_text in enumerate(normalized)
-                if text_key == existing_text or _near_duplicate(text_key, existing_text)
+                if _are_near_duplicate_hits(hit, unique[index])
             ),
             None,
         )
@@ -262,6 +407,35 @@ def _deduplicate_hits(
             existing["duplicate_sources"] = sources
 
     return unique
+
+
+def _section_key(hit: dict) -> tuple[str, str]:
+    doc = str(hit.get("doc_id") or hit.get("stored_name") or hit.get("source") or hit.get("filename") or "")
+    section = str(hit.get("section_heading") or hit.get("section") or hit.get("subsection") or "").casefold()
+    section = re.sub(r"\W+", " ", section).strip()
+    return doc, section
+
+
+def _select_section_diverse_hits(hits: list[dict], top_k: int) -> list[dict]:
+    """Take the strongest passage per section first, then backfill from remaining passages."""
+    ranked = sorted(
+        hits,
+        key=lambda item: float(item.get("relevance_score", item.get("similarity")) or 0),
+        reverse=True,
+    )
+    chosen: list[dict] = []
+    deferred: list[dict] = []
+    section_keys: set[tuple[str, str]] = set()
+    for hit in ranked:
+        key = _section_key(hit)
+        if key not in section_keys:
+            chosen.append(hit)
+            section_keys.add(key)
+            if len(chosen) == top_k:
+                return chosen
+        else:
+            deferred.append(hit)
+    return (chosen + deferred)[:top_k]
 
 
 def total_chunks(owner_uid: str | None = None) -> int:

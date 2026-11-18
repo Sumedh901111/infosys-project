@@ -76,6 +76,47 @@ def test_named_zone_labels_and_punctuation_normalize_for_matching():
     )["classification"] == "exact_zone_match"
     assert extract_zone_references("Construction Zone requires helmets.") == ["Construction Zone"]
     assert extract_zone_references("Fabrication Area requires goggles.") == ["Fabrication Area"]
+    assert classify_zone_relevance(
+        "Fabrication Zone A",
+        [{"chunk_id": "fab", "text": "Workers in Fabrication Zone A must wear helmets."}],
+    )["classification"] == "exact_zone_match"
+
+
+def test_person_ids_are_contiguous_after_dedup_and_ambiguous_ppe_is_unassigned():
+    from backend.services.safety_rules import evaluate_safety
+
+    detections = [
+        {"class_name": "person", "confidence": .8, "bbox_xyxy": [0, 0, 100, 200]},
+        {"class_name": "person", "confidence": .95, "bbox_xyxy": [1, 0, 101, 200]},
+        {"class_name": "person", "confidence": .9, "bbox_xyxy": [80, 0, 180, 200]},
+        {"class_name": "helmet", "confidence": .95, "bbox_xyxy": [90, 10, 100, 30]},
+    ]
+    result = evaluate_safety(detections, "image")
+    assert result["raw_person_detection_count"] == 3
+    assert result["unique_person_count"] == 2
+    assert [p["person_id"] for p in result["person_assessments"]] == ["person-1", "person-2"]
+    assert result["unassigned_detection_count"] == 1
+
+
+def test_visual_count_answers_use_real_detections_and_person_associations():
+    from backend.services.visual_summary import build_visual_summary
+
+    assessment = {
+        "raw_person_detection_count": 2,
+        "unique_person_count": 1,
+        "person_assessments": [{"person_id": "person-1", "observed_ppe": {
+            "helmet": [{"class_name": "hardhat", "confidence": .9}],
+        }}],
+        "violation_details": [],
+    }
+    summary = build_visual_summary(
+        "How many workers are wearing helmets?",
+        [{"class_name": "person"}, {"class_name": "person"}, {"class_name": "hardhat"}],
+        assessment,
+    )
+    assert summary["unique_person_count"] == 1
+    assert "1 unique person" in summary["direct_answer"]
+    assert "1 helmet detection" in summary["direct_answer"]
 
 
 def test_vector_search_deduplicates_copies_before_top_k(monkeypatch):
@@ -150,6 +191,34 @@ def test_vector_search_deduplicates_near_copies_but_keeps_different_policy(monke
     assert hits[0]["similarity"] == 0.9
     assert hits[0]["stored_name"] == "report-copy-a.pdf"
     assert hits[0]["duplicate_sources"][0]["stored_name"] == "report-copy-b.pdf"
+
+
+def test_vector_search_prefers_relevant_sections_and_keeps_distinct_scopes(monkeypatch):
+    class FakeCollection:
+        def count(self, where=None):
+            return 3
+
+        def query(self, **kwargs):
+            return {
+                "ids": [["a", "b", "c"]],
+                "documents": [[
+                    "Document control approved by manager effective date 2024 revision history.",
+                    "When welding, wear a face shield and welding gloves in the fabrication area.",
+                    "For chemical handling, wear a face shield, chemical gloves, and apron.",
+                ]],
+                "metadatas": [[
+                    {"doc_id": "d", "stored_name": "policy.pdf", "section_heading": "Document control"},
+                    {"doc_id": "d", "stored_name": "policy.pdf", "section_heading": "Welding PPE", "page": "4"},
+                    {"doc_id": "d", "stored_name": "policy.pdf", "section_heading": "Chemical PPE", "page": "8"},
+                ]],
+                "distances": [[0.08, 0.15, 0.17]],
+            }
+
+    monkeypatch.setattr(vector_store, "_ensure_ready", lambda: FakeCollection())
+    hits = vector_store.search([0.1], top_k=3, owner_uid="owner", query_text="welding face shield")
+    assert [hit["chunk_id"] for hit in hits] == ["b", "c", "a"]
+    assert hits[0]["page"] == 4
+    assert hits[0]["section"] == "Welding PPE"
 
 
 # 1. The new endpoint requires Firebase authentication.
@@ -309,7 +378,10 @@ def test_policy_chunks_retrieved_with_owner_scoping(test_setup, monkeypatch):
     def fake_llm(question, visual_evidence, context):
         llm_context_captured["context"] = context
         llm_visual_evidence.update(visual_evidence)
-        return "### 1. Visual Evidence\nNo helmet detected.\n### 3. Relevant Policy\nHard hats required."
+        return (
+            "### 1. Visual Evidence\nThe model returned an explicit no_helmet detection.\n"
+            "### 3. Relevant Policy\nPersonnel entering active construction zones must wear an approved hard hat."
+        )
 
     monkeypatch.setattr(api, "total_chunks", lambda owner_uid=None: 1)
     monkeypatch.setattr(api, "embed_query", lambda query: [0.1, 0.2, 0.3])
@@ -343,14 +415,15 @@ def test_policy_chunks_retrieved_with_owner_scoping(test_setup, monkeypatch):
         assert len(data["retrieved_sources"]) == 2
         assert data["answer"] == data["generated_answer"]
         assert data["generation_status"] == "completed"
-        assert data["generated_answer"].startswith(
-            "### 1. Visual Evidence\nNo helmet detected.\n### 3. Relevant Policy\nHard hats required."
-        )
+        assert "The model returned an explicit no_helmet detection." in data["generated_answer"]
+        assert "Personnel entering active construction zones must wear an approved hard hat [S1]." in data["generated_answer"]
         source = data["retrieved_sources"][0]
         assert source["filename"] == "Company_Safety_Manual.pdf"
         assert source["page"] == 12
         assert source["section_heading"] == "Head Protection Standards"
         assert source["similarity"] == 0.89
+        assert source["citation"] == "S1"
+        assert source["text"] == mock_hits[0]["text"]
 
         # Check formatted context passed to LLM includes filename, page, section
         llm_context = llm_context_captured["context"]
@@ -358,6 +431,7 @@ def test_policy_chunks_retrieved_with_owner_scoping(test_setup, monkeypatch):
         assert "Page: 12" in llm_context
         assert "Section: Head Protection Standards" in llm_context
         assert "All personnel entering active construction zones" in llm_context
+        assert "[S1] Source: Company_Safety_Manual.pdf" in llm_context
         assert source["zone_relevance"] == "zone_not_specified"
         assert data["retrieved_sources"][1]["zone_relevance"] == "zone_mismatch"
         evaluated = llm_visual_evidence["zone_evaluation"]["sources_evaluated"]
@@ -365,8 +439,7 @@ def test_policy_chunks_retrieved_with_owner_scoping(test_setup, monkeypatch):
             "zone_not_specified",
             "zone_mismatch",
         ]
-        assert "Other_Policy.pdf, page 4, section Zone B Requirements: zone_mismatch" in data["generated_answer"]
-        assert "Company_Safety_Manual.pdf, page 12, section Head Protection Standards: zone_not_specified" in data["generated_answer"]
+        assert "Retrieved Source Zone Classifications" not in data["generated_answer"]
         assert "Zone B applies to Sector 4" not in data["generated_answer"]
 
 
@@ -426,8 +499,7 @@ def test_failed_policy_generation_preserves_source_classifications(
     assert "AI answer generation failed" in data["detail"]
     assert data["answer"] == data["generated_answer"]
     assert "substantive analysis is unavailable" in data["generated_answer"]
-    assert "Zone_B_Policy.pdf, page 2: zone_mismatch" in data["generated_answer"]
-    assert "General_Policy.pdf, page 1: zone_not_specified" in data["generated_answer"]
+    assert "Retrieved Source Zone Classifications" not in data["generated_answer"]
     assert data["retrieved_sources"][0]["zone_relevance"] == "zone_mismatch"
     assert data["retrieved_sources"][1]["zone_relevance"] == "zone_not_specified"
 
@@ -539,7 +611,7 @@ def test_existing_endpoints_unbroken(test_setup, monkeypatch):
                 "similarity": 0.85,
             }],
         )
-        monkeypatch.setattr(api, "generate_answer", lambda q, c: "Direct document answer.")
+        monkeypatch.setattr(api, "generate_answer", lambda q, c: "Gloves are required [S1].")
 
         res_ask = client.post(
             "/api/knowledge/ask",
@@ -548,7 +620,8 @@ def test_existing_endpoints_unbroken(test_setup, monkeypatch):
         )
         assert res_ask.status_code == 200
         ask_data = res_ask.json()
-        assert ask_data["answer"] == "Direct document answer" or "Direct document answer." in ask_data["answer"]
+        assert "Gloves are required [S1]." == ask_data["answer"]
+        assert ask_data["sources"][0]["citation"] == "S1"
         assert ask_data["model"] == "openai/gpt-oss-20b"
         assert len(ask_data["sources"]) == 1
 
@@ -594,7 +667,7 @@ def test_generate_visual_policy_answer_prompt_rules_and_contract(monkeypatch):
     assert "Visual Evidence" in answer
     assert captured_call["model"] == "openai/gpt-oss-20b"
     assert captured_call["temperature"] == 0.2
-    assert captured_call["max_completion_tokens"] == 4096
+    assert captured_call["max_completion_tokens"] == 1100
     assert captured_call["reasoning_effort"] == "low"
     assert captured_call["include_reasoning"] is False
 
@@ -609,11 +682,16 @@ def test_generate_visual_policy_answer_prompt_rules_and_contract(monkeypatch):
     assert "Distinguish confirmed model detections from potential safety violations" in system_msg
     assert "Never claim legal or regulatory compliance without supporting evidence" in system_msg
     assert "State clearly when the visual evidence or retrieved policy documents are insufficient" in system_msg
-    assert "### 1. Visual Evidence" in system_msg
-    assert "### 2. Potential Safety Violations" in system_msg
-    assert "### 3. Relevant Policy" in system_msg
-    assert "### 4. Explanation" in system_msg
-    assert "### 5. Recommended Corrective Actions" in system_msg
+    assert "Never present conditional PPE as mandatory for every worker" in system_msg
+    assert "Preserve source conditions, exceptions, qualifiers, and modality" in system_msg
+    assert "Never invent citations or source details" in system_msg
+    assert "### 1. Direct Answer" in system_msg
+    assert "### 2. Visual Evidence" in system_msg
+    assert "### 3. Potential Safety Violations" in system_msg
+    assert "### 4. Relevant Workplace Policy" in system_msg
+    assert "### 5. Policy Applicability to Supplied Zone" in system_msg
+    assert "### 6. Explanation" in system_msg
+    assert "### 7. Recommended Corrective Actions" in system_msg
 
     # Verify user message structure
     assert "Is this worker compliant?" in user_msg
@@ -669,7 +747,7 @@ def test_generator_logs_groq_api_error_without_sensitive_content(monkeypatch, ca
         )
 
     assert "exception_type=ValueError" in caplog.text
-    assert "rejected request" in caplog.text
+    assert "status=None" in caplog.text
     assert "test-secret-key" not in caplog.text
     assert "private document text" not in caplog.text
     assert "private visual data" not in caplog.text
@@ -694,7 +772,11 @@ def test_generator_existing_answer_function_preserved(monkeypatch):
     result = generator.generate_answer("What is the rule?", "Context text")
     assert result == "Document answer here."
     assert captured_call["model"] == "openai/gpt-oss-20b"
-    assert captured_call["max_completion_tokens"] == 1000
+    assert captured_call["max_completion_tokens"] == 1100
+    system_msg = captured_call["messages"][0]["content"]
+    assert "Do not turn task-specific, exposure-specific, or location-specific PPE into a universal requirement" in system_msg
+    assert "Preserve every condition, exception, qualifier, and modality" in system_msg
+    assert "do not provide enough information" in system_msg
 
 
 # 8. Error handling and input validation tests
@@ -777,38 +859,39 @@ def test_detector_and_groq_error_clean_handling(test_setup, monkeypatch):
 
 
 # 9. Frontend Integration tests
-def test_visual_policy_page_served_and_contains_expected_controls(test_setup):
+def test_visual_policy_routes_redirect_to_unified_safety_assistant(test_setup):
     api = test_setup
-    with TestClient(api.app) as client:
+    with TestClient(api.app, follow_redirects=False) as client:
         response = client.get("/visual-policy")
-        assert response.status_code == 200
-        html = response.text
-        assert "Visual Policy Analysis" in html
-        assert 'id="policyForm"' in html
-        assert 'id="policyFileInput"' in html
-        assert 'id="policyZone"' in html
-        assert 'id="policyQuestion"' in html
-        assert 'id="policyTopK"' in html
-        assert 'id="policyRepository"' in html
-        assert 'id="policyCategory"' in html
-        assert 'id="policyAnalyzeBtn"' in html
-        assert 'id="policyResults"' in html
-
-        # Also check /visual-policy.html alias
-        res_alias = client.get("/visual-policy.html")
-        assert res_alias.status_code == 200
+        alias = client.get("/visual-policy.html")
+        assistant = client.get("/safety-assistant")
+        assert response.status_code == alias.status_code == 307
+        assert response.headers["location"] == "/safety-assistant"
+        assert alias.headers["location"] == "/safety-assistant"
+        assert assistant.status_code == 200
+        assert 'id="assistantForm"' in assistant.text
+        assert 'id="assistantImage"' in assistant.text
 
 
 def test_frontend_navigation_and_hero_link_includes_visual_policy():
     app_js = Path("frontend/app.js").read_text(encoding="utf-8")
-    assert 'key: "visual-policy"' in app_js
-    assert 'label: "Visual Policy Analysis"' in app_js
-    assert 'href: "/visual-policy"' in app_js
-    assert 'initVisualPolicyPage' in app_js
-    assert 'renderPolicyResults' in app_js
+    assert 'key: "visual-policy"' not in app_js
+    assert 'label: "Visual Policy Analysis"' not in app_js
+    assert 'href: "/visual-policy"' not in app_js
+    assert 'href: "/safety-assistant"' in app_js
+    assert 'initSafetyAssistantPage' in app_js
+    assert 'renderAssistantMarkdown(answerBox, synthesis)' in app_js
+    assert 'source-${src.citation}' in app_js
+    assert 'src.text' in app_js
+    assert 'policy-summary-grid' in app_js
+    css = Path("frontend/enterprise.css").read_text(encoding="utf-8")
+    assert ".policy-answer-box table" in css
+    assert ".source-card .source-passage-text" in css
+    assert "#405168" in app_js
 
     index_html = Path("frontend/index.html").read_text(encoding="utf-8")
-    assert 'href="/visual-policy"' in index_html
+    assert 'href="/visual-policy"' not in index_html
+    assert 'href="/safety-assistant"' in index_html
 
 
 # 10. Compliance Scoring Interpretation Regression Tests

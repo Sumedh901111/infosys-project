@@ -39,14 +39,34 @@
                 <article class="metric"><span>Detected objects</span><strong id="metricDetections">--</strong><small>Persisted model detections</small></article>
                 <article class="metric"><span>Failed analyses</span><strong id="metricFailed">--</strong><small>Failures in selected records</small></article>
             </section>
+            <section class="section-block analytics-stat-section" aria-labelledby="assessmentStatsHeading">
+                <div class="section-heading"><div><p class="kicker">SAVED SAFETY ASSESSMENTS</p><h2 id="assessmentStatsHeading">Safety assessment statistics</h2></div></div>
+                <div class="metric-grid analytics-assessment-grid">
+                    <article class="metric"><span>People detected</span><strong id="metricPeople">--</strong><small>Saved person detections; video frames can repeat</small></article>
+                    <article class="metric"><span>Assessments completed</span><strong id="metricAssessments">--</strong><small>Configured assessment records in filter</small></article>
+                    <article class="metric"><span>Confirmed PPE violations</span><strong id="metricConfirmedViolations">--</strong><small>Explicit missing-PPE evidence in saved assessments</small></article>
+                    <article class="metric"><span>Mean configured PPE score</span><strong id="metricMeanScore">--</strong><small>Scored people only; not a compliance percentage</small></article>
+                </div>
+            </section>
+            <section class="section-block analytics-stat-section" aria-labelledby="documentStatsHeading">
+                <div class="section-heading"><div><p class="kicker">YOUR DOCUMENT REPOSITORY</p><h2 id="documentStatsHeading">Document statistics</h2></div></div>
+                <p id="documentStatsContext" class="chart-context">Loading saved document statistics…</p>
+                <div class="metric-grid analytics-document-grid">
+                    <article class="metric"><span>Uploaded documents</span><strong id="metricDocuments">--</strong><small>Documents owned by this account</small></article>
+                    <article class="metric"><span>Indexed documents</span><strong id="metricIndexedDocuments">--</strong><small>Available for semantic retrieval</small></article>
+                    <article class="metric"><span>Indexed chunks</span><strong id="metricDocumentChunks">--</strong><small>Persisted ChromaDB chunks</small></article>
+                </div>
+                <p id="documentStatsError" class="notice error" role="alert" hidden></p>
+            </section>
             <section class="chart-grid analytics-chart-grid">
                 <article class="panel chart-panel"><div class="panel-heading"><div><p class="kicker">PPE CLASSES</p><h2>Detection distribution</h2></div></div><p id="classContext" class="chart-context"></p><div class="chart-canvas-wrap"><canvas id="classChart" role="img" aria-label="Vertical bar chart of actual PPE detections"></canvas><p id="classEmpty" class="chart-empty" hidden>No matching saved PPE detections for these filters.</p></div></article>
+                <article class="panel chart-panel"><div class="panel-heading"><div><p class="kicker">SAFETY ASSESSMENTS</p><h2>Confirmed PPE violations</h2></div></div><p id="confirmedPpeContext" class="chart-context"></p><div class="chart-canvas-wrap"><canvas id="confirmedPpeChart" role="img" aria-label="Bar chart of confirmed PPE violations by type"></canvas><p id="confirmedPpeEmpty" class="chart-empty" hidden>No confirmed PPE violations in saved assessments.</p></div></article>
                 <article class="panel chart-panel"><div class="panel-heading"><div><p class="kicker">ACTIVITY</p><h2>Successful analyses per day</h2></div></div><p id="activityContext" class="chart-context"></p><div class="chart-canvas-wrap"><canvas id="activityChart" role="img" aria-label="Line chart of completed analyses over time"></canvas><p id="activityEmpty" class="chart-empty" hidden>No completed analyses in this date range.</p></div></article>
                 <article class="panel chart-panel"><div class="panel-heading"><div><p class="kicker">MEDIA MIX</p><h2>Images versus videos</h2></div></div><p id="mediaContext" class="chart-context"></p><div class="chart-canvas-wrap chart-canvas-donut"><canvas id="mediaChart" role="img" aria-label="Donut chart of completed image and video analyses"></canvas><p id="mediaEmpty" class="chart-empty" hidden>No completed image or video analyses for these filters.</p></div></article>
                 <article class="panel chart-panel"><div class="panel-heading"><div><p class="kicker">JOB STATUS</p><h2>Analysis status</h2></div></div><p id="statusContext" class="chart-context">Includes saved pending/processing records when present.</p><div class="chart-canvas-wrap chart-canvas-donut"><canvas id="statusChart" role="img" aria-label="Doughnut chart of saved analysis statuses"></canvas><p id="statusEmpty" class="chart-empty" hidden>No saved analysis records match these filters.</p></div></article>
                 <article class="panel chart-panel"><div class="panel-heading"><div><p class="kicker">MODEL CONFIDENCE</p><h2>Detection confidence distribution</h2></div></div><p id="confidenceContext" class="chart-context"></p><div class="chart-canvas-wrap"><canvas id="confidenceChart" role="img" aria-label="Histogram of saved YOLOv8 detection confidence scores"></canvas><p id="confidenceEmpty" class="chart-empty" hidden>No saved confidence scores for these filters.</p></div></article>
             </section>
-            <footer class="page-footer">Charts use filtered saved records only. Pending and processing jobs appear in status when persisted; they are excluded from completed detection metrics.</footer>
+            <footer class="page-footer">Analysis charts use filtered saved records only. Document counts cover all documents owned by your account. Pending and processing jobs appear in status when persisted; they are excluded from completed detection metrics.</footer>
         </main>
     </div>
 </body>

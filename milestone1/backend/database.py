@@ -5,11 +5,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Iterator
 
-BASE_DIR = Path(__file__).resolve().parent.parent
-RESULTS_DIR = BASE_DIR / "results"
-DATABASE_PATH = RESULTS_DIR / "vigilantai.sqlite3"
-MEDIA_UPLOAD_DIR = BASE_DIR / "uploads"
-DOCUMENT_UPLOAD_DIR = BASE_DIR / "uploads" / "documents"
+from backend.config import DATABASE_PATH, DOCUMENT_UPLOAD_DIR, MEDIA_UPLOAD_DIR, RESULTS_DIR
 
 
 @contextmanager
@@ -29,6 +25,7 @@ def database_connection() -> Iterator[sqlite3.Connection]:
 
 def initialize_database() -> None:
     RESULTS_DIR.mkdir(parents=True, exist_ok=True)
+    DATABASE_PATH.parent.mkdir(parents=True, exist_ok=True)
 
     with database_connection() as connection:
         connection.execute(
@@ -407,6 +404,7 @@ def analytics_summary(
     image_count = 0
     video_count = 0
     detection_count = 0
+    people_detected_count = 0
     confidence_scores = []
     person_scores = []
     risk_counts: dict[str, int] = {}
@@ -425,12 +423,19 @@ def analytics_summary(
 
         day = record["created_at"][:10]
         activity_counts[day] = activity_counts.get(day, 0) + 1
+        all_detections = record["detections"]
         detections = [
             item
-            for item in record["detections"]
+            for item in all_detections
             if not detection_class or item.get("class_name") == detection_class
         ]
         detection_count += len(detections)
+        detected_people = sum(
+            1
+            for item in all_detections
+            if str(item.get("class_name") or "").strip().lower() == "person"
+        )
+        people_detected_count += detected_people
 
         for detection in detections:
             label = detection.get("class_name")
@@ -496,6 +501,10 @@ def analytics_summary(
         "images_analyzed": image_count,
         "videos_analyzed": video_count,
         "total_detections": detection_count,
+        "ppe_detection_count": sum(
+            count for label, count in class_counts.items() if label not in {"person", "none"}
+        ),
+        "total_people_detected": people_detected_count,
         "failed_analyses": failed_count,
         "total_violations": None,
         "safety_rules_configured": safety_rules_configured,
@@ -505,6 +514,7 @@ def analytics_summary(
         "insufficient_person_count": insufficient_person_count,
         "mean_person_score": round(sum(person_scores) / len(person_scores), 1) if person_scores else None,
         "model_indicated_violation_count": model_indicated_violation_count,
+        "confirmed_violation_count": model_indicated_violation_count,
         "safety_rule_config": safety_rule_config if safety_rules_configured else None,
         "scheduled_jobs_available": False,
         "queued_analyses": [
@@ -535,6 +545,11 @@ def analytics_summary(
         "class_distribution": [
             {"label": label_display_map.get(label, label.title()), "count": count}
             for label, count in sorted(class_counts.items())
+        ],
+        "ppe_class_distribution": [
+            {"label": label_display_map.get(label, label.title()), "count": count}
+            for label, count in sorted(class_counts.items())
+            if label not in {"person", "none"}
         ],
         "media_distribution": [
             {"label": label, "count": count}

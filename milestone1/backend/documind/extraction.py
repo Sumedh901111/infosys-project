@@ -200,13 +200,13 @@ def _extract_pdf_page(page: fitz.Page, page_number: int) -> dict:
     body_size = sorted(sizes)[len(sizes) // 2] if sizes else 11
     sections = []
     paragraphs: list[str] = []
-    current_heading = f"Page {page_number}"
+    current_heading = None
     current_lines: list[str] = []
 
     def flush_section() -> None:
         text = clean_text("\n".join(current_lines))
         if text:
-            sections.append({"heading": current_heading, "text": text})
+            sections.append({"heading": current_heading, "text": text, "page": page_number})
             paragraphs.append(text)
         current_lines.clear()
 
@@ -260,14 +260,20 @@ def _extract_docx(file_path: Path, display_name: str, document_type: str | None)
     document = Document(file_path)
     sections: list[dict] = []
     tables: list[dict] = []
-    current_heading = Path(display_name).stem.replace("_", " ")
+    heading_path: list[str] = []
     current_lines: list[str] = []
     title_candidates = []
 
     def flush() -> None:
         text = clean_text("\n".join(current_lines))
         if text:
-            sections.append({"heading": current_heading, "text": text, "page": None})
+            sections.append({
+                "heading": " > ".join(heading_path) or None,
+                "section": heading_path[0] if heading_path else None,
+                "subsection": " > ".join(heading_path[1:]) or None,
+                "text": text,
+                "page": None,
+            })
         current_lines.clear()
 
     for block in _iter_docx_blocks(document):
@@ -278,7 +284,16 @@ def _extract_docx(file_path: Path, display_name: str, document_type: str | None)
             style_name = (block.style.name if block.style is not None else "") or ""
             if style_name.startswith("Heading") or HEADING_NUMBER.match(text):
                 flush()
-                current_heading = text
+                style_level = re.search(r"heading\s*(\d+)", style_name, re.I)
+                number_level = HEADING_NUMBER.match(text)
+                if style_level:
+                    level = int(style_level.group(1))
+                elif number_level:
+                    level = max(1, number_level.group(1).count(".") + (0 if number_level.group(1).endswith(".") else 1))
+                else:
+                    level = 1
+                heading_path = heading_path[:max(0, level - 1)]
+                heading_path.append(text)
                 title_candidates.append(text)
                 continue
             current_lines.append(text)
@@ -340,7 +355,7 @@ def _extract_txt(file_path: Path, display_name: str, document_type: str | None) 
     text = clean_text(file_path.read_text(encoding="utf-8"))
     paragraphs = [part.strip() for part in re.split(r"\n\s*\n", text) if part.strip()]
     sections = []
-    current_heading = Path(display_name).stem.replace("_", " ")
+    current_heading = None
     current_lines: list[str] = []
     for paragraph in paragraphs:
         first_line = paragraph.splitlines()[0]
@@ -348,6 +363,8 @@ def _extract_txt(file_path: Path, display_name: str, document_type: str | None) 
             if current_lines:
                 sections.append({
                     "heading": current_heading,
+                    "section": current_heading,
+                    "subsection": None,
                     "text": clean_text("\n".join(current_lines)),
                     "page": None,
                 })
@@ -361,6 +378,8 @@ def _extract_txt(file_path: Path, display_name: str, document_type: str | None) 
     if current_lines:
         sections.append({
             "heading": current_heading,
+            "section": current_heading,
+            "subsection": None,
             "text": clean_text("\n".join(current_lines)),
             "page": None,
         })

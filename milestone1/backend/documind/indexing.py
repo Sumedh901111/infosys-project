@@ -67,15 +67,20 @@ def index_extracted_document(
         {
             "chunk_id": chunk["chunk_id"],
             "doc_id": chunk["doc_id"],
+            "source": chunk.get("source") or chunk.get("original_filename") or chunk["filename"],
             "filename": chunk["filename"],
             "original_filename": chunk.get("original_filename") or chunk["filename"],
+            "file_type": chunk.get("file_type") or "",
             "stored_name": chunk["stored_name"],
             "repository_id": chunk.get("repository_id") or "",
             "repository": chunk.get("repository") or "",
             "category": chunk.get("category") or "",
+            "section": chunk.get("section") or "",
+            "subsection": chunk.get("subsection") or "",
             "section_heading": chunk.get("section_heading") or "",
             "chunk_index": chunk["chunk_index"],
             "page": "" if chunk.get("page") is None else chunk["page"],
+            "owner_id": owner_uid,
             "owner_uid": owner_uid,
         }
         for chunk in chunks

@@ -19,9 +19,10 @@
         </aside>
         <main class="page-main">
             <header class="page-head">
-                <div><p class="kicker">SAVED ANALYSIS RECORDS</p><h1>Reports</h1><p class="page-summary">Generate PDF reports from saved image-analysis records. Report data reflects actual persisted results.</p></div>
-                <div class="system-pill" id="systemStatus" data-state="checking">Checking model status</div>
+                <div><p class="kicker">SAVED ANALYSIS RECORDS</p><h1>Reports</h1><p class="page-summary">Generate individual and workplace summary PDFs from saved analysis records.</p></div>
+                <div class="report-head-actions"><button type="button" class="button button-primary" id="downloadSummaryReport">Download workplace summary PDF</button><div class="system-pill" id="systemStatus" data-state="checking">Checking model status</div></div>
             </header>
+            <p id="summaryReportNotice" class="notice error" role="alert" hidden></p>
             <section class="panel results-panel">
                 <div class="filter-row">
                     <label>Status<select id="filterStatus"><option value="">All statuses</option><option value="completed">Completed</option><option value="failed">Failed</option><option value="processing">Processing</option></select></label>

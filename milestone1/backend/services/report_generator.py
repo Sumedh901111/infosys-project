@@ -24,11 +24,9 @@ from reportlab.platypus import (
     Table,
     TableStyle,
 )
+from backend.config import ANNOTATED_DIR
 
 logger = logging.getLogger(__name__)
-
-BASE_DIR = Path(__file__).resolve().parents[2]
-ANNOTATED_DIR = BASE_DIR / "results" / "annotated"
 
 PAGE_WIDTH, PAGE_HEIGHT = letter
 MARGIN = 40

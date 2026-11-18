@@ -143,7 +143,13 @@ def test_semantic_search_applies_repository_and_category_filters(api_module, mon
         _request(),
     )
 
-    assert captured == {"top_k": 8, "owner_uid": "user-1", "repository_id": "repo-1", "category": "Safety Manuals"}
+    assert captured == {
+        "top_k": 8,
+        "owner_uid": "user-1",
+        "repository_id": "repo-1",
+        "category": "Safety Manuals",
+        "query_text": "fall prevention",
+    }
     assert result["results"][0]["section_heading"] == "Working at Height"
     assert result["results"][0]["page"] == 4
 

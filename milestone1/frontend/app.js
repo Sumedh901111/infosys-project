@@ -7,7 +7,7 @@ const VIDEO_EXTENSIONS = new Set(["mp4", "mov", "avi"]);
 const APPLICATION_NAVIGATION = [
     { key: "dashboard", label: "Dashboard", href: "/", icon: "<rect x='3' y='3' width='7' height='7' rx='1'/><rect x='14' y='3' width='7' height='5' rx='1'/><rect x='14' y='11' width='7' height='10' rx='1'/><rect x='3' y='13' width='7' height='8' rx='1'/>" },
     { key: "ppe-monitoring", label: "PPE Monitoring", href: "/workflow", icon: "<path d='M12 3 20 6v5c0 5-3.4 8.3-8 10-4.6-1.7-8-5-8-10V6l8-3Z'/><path d='m9 12 2 2 4-4'/>" },
-    { key: "visual-policy", label: "Visual Policy Analysis", href: "/visual-policy", icon: "<path d='M2 12s3-7 10-7 10 7 10 7-3 7-10 7-10-7-10-7Z'/><circle cx='12' cy='12' r='3'/><path d='m19 19 3 3M17 17l2 2'/>" },
+    { key: "safety-assistant", label: "Safety Assistant", href: "/safety-assistant", icon: "<path d='M12 3 4 6v5c0 5 3.4 8.5 8 10 4.6-1.5 8-5 8-10V6l-8-3Z'/><path d='M8 12h8M12 8v8'/>" },
     { key: "upload", label: "Upload Media", href: "/upload", icon: "<path d='M12 16V4'/><path d='m7 9 5-5 5 5'/><path d='M4 16v4h16v-4'/>" },
     { key: "reports", label: "Reports", href: "/reports.html", icon: "<path d='M7 3h7l5 5v13H7z'/><path d='M14 3v6h6M10 13h6M10 17h6'/>" },
     { key: "analytics", label: "Analytics", href: "/analytics", icon: "<path d='M4 19V9M10 19V5M16 19v-7M22 19H2'/>" },
@@ -43,7 +43,6 @@ function makeElement(tagName, className, text) {
 function getActiveNavigationKey() {
     if (pageName === "home") return "dashboard";
     if (pageName === "workflow") return "ppe-monitoring";
-    if (pageName === "visual-policy") return "visual-policy";
     if (pageName === "documents") return window.location.hash === "#repositories" ? "repositories" : "documents";
     if (pageName === "analysis-detail" || pageName === "results") return "reports";
     return pageName;
@@ -429,6 +428,79 @@ async function downloadPdfReport(analysisId, triggerButton, errorElementId) {
     }
 }
 
+async function viewPdfReport(analysisId, triggerButton, errorElementId) {
+    if (!analysisId || !triggerButton) return;
+    const errorEl = errorElementId ? document.getElementById(errorElementId) : null;
+    if (errorEl) setNotice(errorEl, "");
+
+    // Open synchronously from the click handler so the browser allows the tab.
+    const reportTab = window.open("about:blank", "_blank");
+    if (!reportTab) {
+        if (errorEl) setNotice(errorEl, "Allow pop-ups to view this report.", true);
+        return;
+    }
+    reportTab.opener = null;
+
+    const originalText = triggerButton.textContent;
+    triggerButton.disabled = true;
+    triggerButton.textContent = "Loading report…";
+    let objectUrl = null;
+    try {
+        const endpoint = `/api/analyses/${encodeURIComponent(analysisId)}/report.pdf`;
+        const response = await VigilantAuth.authorizedFetch(endpoint);
+        if (!response.ok) {
+            const error = await responseError(response);
+            if (response.status === 401) error.message = "Your sign-in expired. Sign in again, then retry viewing the report.";
+            throw error;
+        }
+        objectUrl = URL.createObjectURL(await response.blob());
+        reportTab.location.replace(objectUrl);
+
+        // Keep the Blob URL alive for the PDF viewer, then revoke it when its tab closes.
+        const cleanup = window.setInterval(() => {
+            if (reportTab.closed) {
+                window.clearInterval(cleanup);
+                URL.revokeObjectURL(objectUrl);
+            }
+        }, 1000);
+    } catch (error) {
+        if (objectUrl) URL.revokeObjectURL(objectUrl);
+        if (!reportTab.closed) reportTab.close();
+        if (errorEl) setNotice(errorEl, `Could not open PDF report: ${error.message}`, true);
+    } finally {
+        triggerButton.disabled = false;
+        triggerButton.textContent = originalText;
+    }
+}
+
+async function downloadWorkplaceSummaryPdf(triggerButton) {
+    const notice = document.getElementById("summaryReportNotice");
+    setNotice(notice, "");
+    if (!triggerButton) return;
+    const originalChildren = Array.from(triggerButton.childNodes).map((node) => node.cloneNode(true));
+    triggerButton.disabled = true;
+    triggerButton.textContent = "Generating summary PDF…";
+    try {
+        const response = await VigilantAuth.authorizedFetch("/api/reports/workplace-summary.pdf");
+        if (!response.ok) throw await responseError(response);
+        const blob = await response.blob();
+        const url = window.URL.createObjectURL(blob);
+        const link = document.createElement("a");
+        link.href = url;
+        link.download = "VigilantAI_Workplace_Safety_Summary.pdf";
+        link.hidden = true;
+        document.body.appendChild(link);
+        link.click();
+        link.remove();
+        window.setTimeout(() => window.URL.revokeObjectURL(url), 300);
+    } catch (error) {
+        setNotice(notice, `Could not download workplace summary: ${error.message}`, true);
+    } finally {
+        triggerButton.disabled = false;
+        triggerButton.replaceChildren(...originalChildren);
+    }
+}
+
 function initHomePage() {
     const heroPhoto = document.getElementById("heroPhoto");
     if (heroPhoto) {
@@ -462,34 +534,151 @@ function initHomePage() {
 }
 
 async function loadDashboardMetrics() {
-    const metricRequests = await Promise.allSettled([
+    const [documentsResult, analyticsResult] = await Promise.allSettled([
         requestJson("/api/knowledge/stats"),
-        requestJson("/api/documents?status=completed"),
         requestJson("/api/analytics"),
     ]);
-    const [documentsStats, processedDocuments, analytics] = metricRequests.map((result) =>
-        result.status === "fulfilled" ? result.value : null,
-    );
+    const documentsStats = documentsResult.status === "fulfilled" ? documentsResult.value : null;
+    const analytics = analyticsResult.status === "fulfilled" ? analyticsResult.value : null;
     const values = {
         homeDocuments: documentsStats?.total_documents,
-        homeProcessed: processedDocuments?.total,
-        homeIndexed: documentsStats?.indexed_documents,
-        homeChunks: documentsStats?.total_chunks,
-        homeDetections: analytics?.total_detections,
+        homeAnalyses: analytics?.completed_analyses,
+        homePeople: analytics?.total_people_detected,
         homeViolations: analytics?.safety_rules_configured
-            ? analytics.model_indicated_violation_count
+            ? analytics.confirmed_violation_count
             : "Not configured",
     };
     Object.entries(values).forEach(([id, value]) => {
         const element = document.getElementById(id);
         if (element) element.textContent = value === null || value === undefined ? "Unavailable" : String(value);
     });
-    const failedRequests = metricRequests.filter((result) => result.status === "rejected").length;
+    const failedRequests = [documentsResult, analyticsResult].filter((result) => result.status === "rejected").length;
     const notice = document.getElementById("dashboardMetricsNotice");
     if (notice && failedRequests) {
         notice.hidden = false;
         notice.textContent = "Some workspace metrics could not be loaded from the API.";
     }
+    if (analytics) renderDashboardCharts(analytics);
+    else setDashboardChartFailure("Saved analysis charts could not be loaded. Check the API connection and refresh.");
+}
+
+const dashboardChartInstances = new Map();
+
+function renderDashboardCharts(analytics) {
+    const chartNotice = document.getElementById("dashboardChartNotice");
+    const palette = ["#1f64a3", "#167c79", "#5c91bd", "#739c9b", "#8ba4ba", "#5c7e9f", "#9aaebe", "#47738e"];
+    const chartSpecs = [
+        {
+            key: "Ppe",
+            rows: analytics.ppe_class_distribution || [],
+            type: "bar",
+            color: palette,
+            label: "Detections",
+            context: `${analytics.ppe_detection_count || 0} PPE detections across ${analytics.completed_analyses || 0} completed analyses`,
+            empty: "No saved PPE detections yet.",
+        },
+        {
+            key: "Violation",
+            rows: analytics.violation_distribution || [],
+            type: "bar",
+            color: "#b83e46",
+            label: "Confirmed violations",
+            context: analytics.safety_rules_configured
+                ? `${analytics.assessed_analyses_count || 0} saved safety assessments`
+                : "Safety rules are not configured.",
+            empty: analytics.safety_rules_configured
+                ? "No confirmed PPE violations in saved assessments."
+                : "No safety-rule assessment data is available.",
+        },
+        {
+            key: "History",
+            rows: analytics.activity || [],
+            type: "line",
+            color: "#1f64a3",
+            label: "Completed analyses",
+            context: `${analytics.completed_analyses || 0} completed analyses · dates shown where records exist`,
+            empty: "No completed analyses recorded yet.",
+        },
+    ];
+
+    chartSpecs.forEach((spec) => {
+        const canvas = document.getElementById(`dashboard${spec.key}Chart`);
+        const empty = document.getElementById(`dashboard${spec.key}Empty`);
+        const context = document.getElementById(`dashboard${spec.key}Context`);
+        if (!canvas || !empty || !context) return;
+        dashboardChartInstances.get(spec.key)?.destroy();
+        dashboardChartInstances.delete(spec.key);
+        context.textContent = spec.context;
+        const rows = spec.rows.filter((row) => Number(row.count) > 0);
+        if (!rows.length) {
+            canvas.hidden = true;
+            empty.textContent = spec.empty;
+            empty.hidden = false;
+            return;
+        }
+        if (!window.Chart) {
+            canvas.hidden = true;
+            empty.textContent = "Charts are unavailable because the chart library could not load.";
+            empty.hidden = false;
+            if (chartNotice) {
+                chartNotice.hidden = false;
+                chartNotice.textContent = "Chart visuals could not load. Check the network connection to the chart library and refresh.";
+            }
+            return;
+        }
+        empty.hidden = true;
+        canvas.hidden = false;
+        const isLine = spec.type === "line";
+        const color = Array.isArray(spec.color) ? spec.color : [spec.color];
+        const dataset = {
+            label: spec.label,
+            data: rows.map((row) => row.count),
+            backgroundColor: isLine ? "rgba(31, 100, 163, 0.12)" : color.length > 1 ? color : color[0],
+            borderColor: isLine ? "#1f64a3" : color.length > 1 ? "#ffffff" : color[0],
+            borderWidth: color.length > 1 ? 1 : 2,
+        };
+        if (isLine) {
+            dataset.fill = true;
+            dataset.tension = 0.24;
+            dataset.pointRadius = 3;
+        }
+        dashboardChartInstances.set(spec.key, new Chart(canvas, {
+            type: spec.type,
+            data: { labels: rows.map((row) => row.label || row.date), datasets: [dataset] },
+            options: {
+                responsive: true,
+                maintainAspectRatio: false,
+                plugins: {
+                    legend: { display: false },
+                    tooltip: { callbacks: { label: (item) => `${item.dataset.label}: ${item.parsed.y ?? item.parsed}` } },
+                },
+                scales: {
+                    x: { ticks: { color: "#65758b", maxRotation: 0, autoSkip: true }, grid: { display: false } },
+                    y: { beginAtZero: true, ticks: { color: "#65758b", precision: 0 }, grid: { color: "rgba(101, 117, 139, 0.14)" } },
+                },
+            },
+        }));
+    });
+    if (chartNotice && window.Chart) chartNotice.hidden = true;
+}
+
+function setDashboardChartFailure(message) {
+    const notice = document.getElementById("dashboardChartNotice");
+    if (notice) {
+        notice.hidden = false;
+        notice.textContent = message;
+    }
+    ["Ppe", "Violation", "History"].forEach((key) => {
+        const canvas = document.getElementById(`dashboard${key}Chart`);
+        const empty = document.getElementById(`dashboard${key}Empty`);
+        const context = document.getElementById(`dashboard${key}Context`);
+        if (canvas) canvas.hidden = true;
+        if (empty) {
+            empty.textContent = "Analysis data is unavailable.";
+            empty.hidden = false;
+        }
+        if (context) context.textContent = "Could not load saved records.";
+    });
 }
 
 function createActivityRow(record) {
@@ -802,6 +991,8 @@ async function initResultsPage() {
     const fromFilter = document.getElementById("filterFrom");
     const toFilter = document.getElementById("filterTo");
     const refreshButton = document.getElementById("refreshResults");
+    const summaryReportButton = document.getElementById("downloadSummaryReport");
+    summaryReportButton?.addEventListener("click", () => downloadWorkplaceSummaryPdf(summaryReportButton));
 
     async function load() {
         const query = new URLSearchParams({ limit: "200" });
@@ -907,9 +1098,12 @@ async function initResultsPage() {
                 row.append(reportCell);
 
                 const linkCell = makeElement("td");
-                const link = makeElement("a", "text-link", "View →");
-                link.href = `/analysis-detail?id=${encodeURIComponent(record.analysis_id)}`;
-                linkCell.append(link);
+                const viewButton = makeElement("button", "text-link", "View →");
+                viewButton.type = "button";
+                viewButton.addEventListener("click", () => {
+                    viewPdfReport(record.analysis_id, viewButton, "resultsNotice");
+                });
+                linkCell.append(viewButton);
                 row.append(linkCell);
                 return row;
             }));
@@ -1186,6 +1380,7 @@ async function initAnalyticsPage() {
     const status = document.getElementById("analyticsStatus");
     const detectionClass = document.getElementById("analyticsClass");
     const errorNotice = document.getElementById("analyticsError");
+    const documentError = document.getElementById("documentStatsError");
     const libraryNotice = document.getElementById("chartLibraryNotice");
     if (!refreshButton || !applyButton) return;
 
@@ -1305,14 +1500,40 @@ async function initAnalyticsPage() {
         applyButton.disabled = true;
         setNotice(errorNotice, "");
         try {
-            const data = await requestJson(`/api/analytics?${query}`);
+            const [analyticsResult, documentResult] = await Promise.allSettled([
+                requestJson(`/api/analytics?${query}`),
+                requestJson("/api/knowledge/stats"),
+            ]);
             if (currentRequest !== requestVersion) return;
+            if (analyticsResult.status === "rejected") throw analyticsResult.reason;
+            const data = analyticsResult.value;
+            if (documentResult.status === "fulfilled") {
+                const documentStats = documentResult.value;
+                document.getElementById("metricDocuments").textContent = documentStats.total_documents ?? "Unavailable";
+                document.getElementById("metricIndexedDocuments").textContent = documentStats.indexed_documents ?? "Unavailable";
+                document.getElementById("metricDocumentChunks").textContent = documentStats.total_chunks ?? "Unavailable";
+                document.getElementById("documentStatsContext").textContent =
+                    `All-time totals for this account · vector store ${documentStats.vector_db_status || "status unavailable"}`;
+                setNotice(documentError, "");
+            } else {
+                ["metricDocuments", "metricIndexedDocuments", "metricDocumentChunks"].forEach((id) => {
+                    document.getElementById(id).textContent = "Unavailable";
+                });
+                document.getElementById("documentStatsContext").textContent = "Saved document statistics are unavailable.";
+                setNotice(documentError, documentResult.reason?.message || "Document statistics could not be loaded.", true);
+            }
             refreshClassOptions(data.available_detection_classes || []);
             document.getElementById("metricAnalyses").textContent = data.completed_analyses;
             document.getElementById("metricImages").textContent = data.images_analyzed;
             document.getElementById("metricVideos").textContent = data.videos_analyzed;
             document.getElementById("metricDetections").textContent = data.total_detections;
             document.getElementById("metricFailed").textContent = data.failed_analyses;
+            document.getElementById("metricPeople").textContent = data.total_people_detected ?? "Unavailable";
+            document.getElementById("metricAssessments").textContent = data.assessed_analyses_count ?? "Unavailable";
+            document.getElementById("metricConfirmedViolations").textContent = data.safety_rules_configured
+                ? data.confirmed_violation_count
+                : "Not configured";
+            document.getElementById("metricMeanScore").textContent = data.mean_person_score ?? "No scored people";
             document.getElementById("analyticsFilterSummary").textContent =
                 `${data.filtered_analysis_count} matching saved analyses · ${data.completed_analyses} completed · ${data.failed_analyses} failed`;
             libraryNotice.hidden = Boolean(window.Chart);
@@ -1320,13 +1541,25 @@ async function initAnalyticsPage() {
             const completedContext = `${data.completed_analyses} completed analyses`;
             renderChart(
                 "class",
-                data.class_distribution.map((item) => item.label),
-                data.class_distribution.map((item) => item.count),
+                data.ppe_class_distribution.map((item) => item.label),
+                data.ppe_class_distribution.map((item) => item.count),
                 "bar",
-                chartContext(data, `${data.total_detections} detections across ${completedContext}`),
+                chartContext(data, `${data.ppe_detection_count} PPE detections across ${completedContext}`),
                 "No matching saved PPE detections for these filters.",
                 palette,
                 "Detections",
+            );
+            renderChart(
+                "confirmedPpe",
+                data.violation_distribution.map((item) => item.label),
+                data.violation_distribution.map((item) => item.count),
+                "bar",
+                chartContext(data, `${data.confirmed_violation_count || 0} confirmed PPE violations in saved assessments`),
+                data.safety_rules_configured
+                    ? "No confirmed PPE violations in saved assessments."
+                    : "No safety-rule assessment data is available.",
+                ["#b83e46"],
+                "Confirmed violations",
             );
             renderChart(
                 "activity",
@@ -1522,7 +1755,7 @@ function renderPolicyResults(data, container, originalPreviewUrl) {
     scoringNotice.style.padding = "10px 14px";
     scoringNotice.style.margin = "10px 0 16px 0";
     scoringNotice.style.fontSize = "0.85rem";
-    scoringNotice.style.color = "var(--text-secondary, #94a3b8)";
+    scoringNotice.style.color = "#405168";
     scoringNotice.style.lineHeight = "1.4";
     visionSection.append(scoringNotice);
 
@@ -1619,29 +1852,17 @@ function renderPolicyResults(data, container, originalPreviewUrl) {
         makeElement("h3", "", "Policy-Aware Reasoning & Corrective Actions")
     );
 
-    const answerBox = makeElement("div", "policy-answer-box");
     const rawAnswer = data.generated_answer || data.answer || "No synthesis generated.";
-
-    const lines = rawAnswer.split("\n");
-    let currentSection = null;
-
-    lines.forEach((line) => {
-        const trimmed = line.trim();
-        if (trimmed.startsWith("###") || trimmed.startsWith("##") || (trimmed.startsWith("#") && !trimmed.startsWith("# "))) {
-            const headingText = trimmed.replace(/^#+\s*/, "");
-            currentSection = document.createElement("div");
-            currentSection.className = "policy-answer-section";
-            currentSection.append(makeElement("h3", "", headingText));
-            answerBox.append(currentSection);
-        } else if (trimmed.length > 0) {
-            const p = makeElement("p", "", trimmed);
-            if (currentSection) {
-                currentSection.append(p);
-            } else {
-                answerBox.append(p);
-            }
-        }
-    });
+    const directAnswerMatch = rawAnswer.match(/^\s*###\s*1\.\s*Direct Answer\s*\n([\s\S]*?)(?=\n\s*###\s*|$)/i);
+    const directAnswer = (data.visual_summary || {}).direct_answer || (directAnswerMatch && directAnswerMatch[1].trim()) || "The supplied visual and policy evidence does not provide a concise direct answer. See the evidence and limitations below.";
+    const directSection = makeElement("section", "policy-direct-answer");
+    directSection.append(makeElement("h3", "", "Direct Answer"));
+    const directBody = makeElement("div", "policy-answer-box");
+    renderAssistantMarkdown(directBody, directAnswer);
+    directSection.append(directBody);
+    const synthesis = directAnswerMatch ? rawAnswer.replace(directAnswerMatch[0], "").trim() : rawAnswer;
+    const answerBox = makeElement("div", "policy-answer-box");
+    renderAssistantMarkdown(answerBox, synthesis);
     answerSection.append(answerBox);
 
     // 5. Zone classification and retrieved policy sources
@@ -1676,6 +1897,8 @@ function renderPolicyResults(data, container, originalPreviewUrl) {
         const sourcesGrid = makeElement("div", "policy-sources-grid");
         sources.forEach((src) => {
             const card = makeElement("div", "source-card");
+            if (src.citation) card.id = `source-${src.citation}`;
+            if (src.citation) card.append(makeElement("span", "assistant-citation", `[${src.citation}]`));
             card.append(makeElement("strong", "", src.filename || "Unknown document"));
             const classification = sourceClass(src);
             const labels = {
@@ -1696,6 +1919,8 @@ function renderPolicyResults(data, container, originalPreviewUrl) {
             if (src.section_heading) {
                 metaParts.push(`Section: ${src.section_heading}`);
             }
+            if (src.repository) metaParts.push(`Repository: ${src.repository}`);
+            if (src.category) metaParts.push(`Category: ${src.category}`);
             if (metaParts.length) {
                 card.append(makeElement("span", "source-meta", metaParts.join(" · ")));
             }
@@ -1703,9 +1928,10 @@ function renderPolicyResults(data, container, originalPreviewUrl) {
             const sim = Number(src.similarity);
             const simStr = Number.isFinite(sim) ? `Relevance: ${(sim * 100).toFixed(1)}%` : "Relevance: N/A";
             card.append(makeElement("span", "similarity-badge", simStr));
+            if (src.text) card.append(makeElement("p", "source-passage-text", src.text));
             sourcesGrid.append(card);
         });
-        sourcesSection.append(zonePanel, sourcesGrid);
+        sourcesSection.append(sourcesGrid, zonePanel);
     } else {
         zonePanel.append(makeElement("p", "muted-copy", "No retrieved sources can be confirmed or mismatched for a specific zone."));
         sourcesSection.append(zonePanel);
@@ -1719,7 +1945,22 @@ function renderPolicyResults(data, container, originalPreviewUrl) {
         sourcesSection.append(emptySources);
     }
 
-    container.append(headerDiv, imgGrid, visionSection, answerSection, sourcesSection);
+    const visualSummary = data.visual_summary || {};
+    const summarySection = makeElement("section", "policy-summary-section");
+    summarySection.append(makeElement("p", "kicker", "ANALYSIS SUMMARY"), makeElement("h3", "", "Key Findings"));
+    const summaryGrid = makeElement("div", "policy-summary-grid");
+    const summaryCards = [
+        ["Unique people", visualSummary.unique_person_count ?? (data.safety_assessment || {}).unique_person_count ?? "Unavailable"],
+        ["Explicit violations", visualSummary.explicit_violation_count ?? ((data.safety_assessment || {}).violation_details || []).length],
+        ["Retrieved passages", (data.retrieved_sources || data.sources || []).length],
+    ];
+    summaryCards.forEach(([label, value]) => {
+        const card = makeElement("div", "policy-summary-card");
+        card.append(makeElement("span", "", label), makeElement("strong", "", String(value)));
+        summaryGrid.append(card);
+    });
+    summarySection.append(summaryGrid);
+    container.append(headerDiv, directSection, imgGrid, summarySection, visionSection, violationSection, answerSection, sourcesSection);
 }
 
 async function initVisualPolicyPage() {
@@ -1944,6 +2185,669 @@ async function initVisualPolicyPage() {
     });
 }
 
+function appendAssistantInlineMarkdown(parent, text) {
+    const tokenPattern = /(?<!\\)(\*\*[^*]+\*\*|__[^_]+__|~~[^~]+~~|`[^`]+`|\*[^*\n]+\*|_[^_\n]+_|\[[^\]]+\]\((?:https?:\/\/)[^\s)]+(?:\s+"[^"]*")?\)|\[S\d+\])/g;
+    const tokens = text.matchAll(tokenPattern);
+    let cursor = 0;
+    const unescape = (value) => value.replace(/\\([\\|`*_~])/g, "$1");
+    for (const match of tokens) {
+        if (match.index > cursor) parent.append(document.createTextNode(unescape(text.slice(cursor, match.index))));
+        const token = match[0];
+        let node;
+        if (/^\*\*|^__/.test(token)) {
+            node = document.createElement("strong");
+            node.textContent = token.slice(2, -2);
+        } else if (/^~~/.test(token)) {
+            node = document.createElement("del");
+            node.textContent = token.slice(2, -2);
+        } else if (token.startsWith("`")) {
+            node = document.createElement("code");
+            node.textContent = token.slice(1, -1);
+        } else if (token.startsWith("[") && /^\[S\d+\]$/.test(token)) {
+            node = document.createElement("a");
+            node.className = "assistant-citation";
+            node.href = `#source-${token.slice(1, -1)}`;
+            node.textContent = token;
+        } else if (token.startsWith("[")) {
+            const parsed = token.match(/^\[([^\]]+)\]\((https?:\/\/[^\s)]+)(?:\s+"[^"]*")?\)$/);
+            if (parsed) {
+                node = document.createElement("a");
+                node.textContent = parsed[1];
+                node.href = parsed[2];
+                node.target = "_blank";
+                node.rel = "noopener noreferrer";
+            }
+        } else {
+            node = document.createElement("em");
+            node.textContent = token.slice(1, -1);
+        }
+        if (node) parent.append(node);
+        else parent.append(document.createTextNode(unescape(token)));
+        cursor = match.index + token.length;
+    }
+    if (cursor < text.length) parent.append(document.createTextNode(unescape(text.slice(cursor))));
+}
+
+function splitAssistantTableRow(line) {
+    let value = line.trim();
+    if (value.startsWith("|") && !value.startsWith("\\|")) value = value.slice(1);
+    if (value.endsWith("|") && !value.endsWith("\\|")) value = value.slice(0, -1);
+    const cells = [];
+    let cell = "";
+    let escaped = false;
+    for (const char of value) {
+        if (escaped) {
+            cell += char === "|" ? "|" : `\\${char}`;
+            escaped = false;
+        } else if (char === "\\") escaped = true;
+        else if (char === "|") { cells.push(cell.trim()); cell = ""; }
+        else cell += char;
+    }
+    if (escaped) cell += "\\";
+    cells.push(cell.trim());
+    return cells;
+}
+
+function renderAssistantMarkdown(container, markdown) {
+    // Build a safe DOM tree from a deliberately small Markdown subset. Raw HTML is always text.
+    container.replaceChildren();
+    const lines = String(markdown || "").replace(/\r\n?/g, "\n").split("\n");
+    const isTableDivider = (line) => /^\s*\|?\s*:?-{3,}:?\s*(\|\s*:?-{3,}:?\s*)+\|?\s*$/.test(line);
+    const isList = (line) => /^\s*(?:[-*+]\s+|\d+[.)]\s+)/.test(line);
+    let index = 0;
+    while (index < lines.length) {
+        const line = lines[index];
+        if (!line.trim()) { index += 1; continue; }
+        const heading = line.match(/^\s*(#{1,6})\s+(.+?)\s*#*\s*$/);
+        if (heading) {
+            const node = document.createElement(`h${heading[1].length}`);
+            appendAssistantInlineMarkdown(node, heading[2]);
+            container.append(node);
+            index += 1;
+            continue;
+        }
+        if (/^\s*(?:---+|___+|\*\*\*+)\s*$/.test(line)) {
+            container.append(document.createElement("hr"));
+            index += 1;
+            continue;
+        }
+        if (line.includes("|") && index + 1 < lines.length && isTableDivider(lines[index + 1])) {
+            const headers = splitAssistantTableRow(line);
+            const table = document.createElement("table");
+            const thead = document.createElement("thead");
+            const headRow = document.createElement("tr");
+            headers.forEach((cell) => { const th = document.createElement("th"); appendAssistantInlineMarkdown(th, cell); headRow.append(th); });
+            thead.append(headRow);
+            table.append(thead);
+            index += 2;
+            const tbody = document.createElement("tbody");
+            while (index < lines.length && lines[index].includes("|") && lines[index].trim()) {
+                const row = document.createElement("tr");
+                splitAssistantTableRow(lines[index]).forEach((cell) => { const td = document.createElement("td"); appendAssistantInlineMarkdown(td, cell); row.append(td); });
+                tbody.append(row);
+                index += 1;
+            }
+            table.append(tbody);
+            container.append(table);
+            continue;
+        }
+        if (isList(line)) {
+            const ordered = /^\s*\d+[.)]\s+/.test(line);
+            const list = document.createElement(ordered ? "ol" : "ul");
+            while (index < lines.length && isList(lines[index]) && /^\s*\d+[.)]\s+/.test(lines[index]) === ordered) {
+                const item = lines[index].replace(/^\s*(?:[-*+]\s+|\d+[.)]\s+)/, "");
+                const li = document.createElement("li");
+                appendAssistantInlineMarkdown(li, item);
+                list.append(li);
+                index += 1;
+            }
+            container.append(list);
+            continue;
+        }
+        const paragraph = document.createElement("p");
+        while (index < lines.length && lines[index].trim() && !/^\s*#{1,6}\s+/.test(lines[index]) && !isList(lines[index]) && !/^\s*(?:---+|___+|\*\*\*+)\s*$/.test(lines[index]) && !(lines[index].includes("|") && index + 1 < lines.length && isTableDivider(lines[index + 1]))) {
+            if (paragraph.childNodes.length) paragraph.append(document.createElement("br"));
+            appendAssistantInlineMarkdown(paragraph, lines[index]);
+            index += 1;
+        }
+        container.append(paragraph);
+    }
+}
+
+function renderAssistantSources(container, sources) {
+    const section = document.createElement("section");
+    section.className = "assistant-section assistant-sources-section";
+    const title = document.createElement("h2");
+    title.textContent = "Retrieved Document Passages";
+    section.append(title);
+    if (!sources || !sources.length) {
+        const empty = document.createElement("p");
+        empty.className = "assistant-empty-state";
+        empty.textContent = "No relevant passages were retrieved. The uploaded documents do not provide enough information to confirm a policy answer.";
+        section.append(empty);
+        container.append(section);
+        return;
+    }
+    const groups = new Map();
+    sources.forEach((source) => {
+        const key = JSON.stringify([source.filename ?? null, source.page ?? null]);
+        if (!groups.has(key)) groups.set(key, []);
+        groups.get(key).push(source);
+    });
+    groups.forEach((passages) => {
+        const first = passages[0];
+        const group = document.createElement("article");
+        group.className = "assistant-source-group";
+        const heading = document.createElement("h3");
+        const rawTitle = first.title || first.filename || "";
+        const cleanTitle = (rawTitle && rawTitle !== "None" && rawTitle !== "undefined" && !rawTitle.includes("****"))
+            ? rawTitle
+            : (first.filename || "Workplace Safety Document");
+        heading.textContent = cleanTitle;
+        const location = document.createElement("p");
+        location.className = "assistant-source-location";
+        const pageText = first.page !== null && first.page !== undefined ? `Page ${first.page}` : "Page not specified";
+        const fileText = (first.filename && first.filename !== cleanTitle) ? ` · File: ${first.filename}` : "";
+        location.textContent = `${pageText}${fileText}`;
+        group.append(heading, location);
+        passages.forEach((source) => {
+            const passage = document.createElement("div");
+            passage.className = "assistant-passage";
+            if (source.citation) passage.id = `source-${source.citation}`;
+            const meta = document.createElement("div");
+            meta.className = "assistant-passage-meta";
+            if (source.citation) {
+                const citation = document.createElement("span");
+                citation.className = "assistant-citation";
+                citation.textContent = `[${source.citation}]`;
+                meta.append(citation);
+            }
+            if (source.section_heading) {
+                const sectionHeading = document.createElement("strong");
+                sectionHeading.textContent = source.section_heading;
+                meta.append(sectionHeading);
+            }
+            if (source.chunk_index !== null && source.chunk_index !== undefined) {
+                const chunk = document.createElement("span");
+                chunk.className = "assistant-source-location";
+                chunk.textContent = `Chunk ${Number(source.chunk_index) + 1}`;
+                meta.append(chunk);
+            }
+            if (source.zone_relevance) {
+                const zone = document.createElement("span");
+                zone.className = `assistant-zone-label assistant-zone-badge ${source.zone_relevance}`;
+                zone.textContent = source.zone_relevance.replaceAll("_", " ");
+                meta.append(zone);
+            }
+            if (meta.childNodes.length) passage.append(meta);
+            const text = document.createElement("p");
+            text.className = "assistant-passage-text";
+            text.textContent = source.text || "Passage text was not returned.";
+            passage.append(text);
+            group.append(passage);
+        });
+        section.append(group);
+    });
+    container.append(section);
+}
+
+async function initSafetyAssistantPage() {
+    const form = document.getElementById("assistantForm");
+    const status = document.getElementById("assistantStatus");
+    const output = document.getElementById("assistantOutput");
+    const imageInput = document.getElementById("assistantImage");
+    const imagePreviewWrap = document.getElementById("assistantImagePreviewWrap");
+    const imagePreview = document.getElementById("assistantImagePreview");
+    let imagePreviewUrl = null;
+    const setStatus = (message, state = "neutral") => {
+        status.textContent = message;
+        status.dataset.state = state;
+    };
+    const addBlock = (parent, heading, content, className = "assistant-answer-markdown") => {
+        const section = document.createElement("section");
+        section.className = "assistant-section";
+        const title = document.createElement("h2");
+        title.textContent = heading;
+        section.append(title);
+        const body = document.createElement("div");
+        body.className = className;
+        if (className === "assistant-answer-markdown") renderAssistantMarkdown(body, content);
+        else if (content instanceof Node) body.append(content);
+        else body.textContent = content;
+        section.append(body);
+        parent.append(section);
+    };
+    const splitAnswer = (markdown) => {
+        const blocks = [];
+        let current = null;
+        const intro = [];
+        String(markdown || "").replace(/\r\n?/g, "\n").split("\n").forEach((line) => {
+            const match = line.match(/^\s*#{1,4}\s+(?:(\d+)[.)]\s*)?(.+?)\s*#*\s*$/);
+            if (match) {
+                current = { title: match[2].trim(), lines: [] };
+                blocks.push(current);
+            } else if (current) current.lines.push(line);
+            else intro.push(line);
+        });
+        return { intro: intro.join("\n").trim(), blocks: blocks.map((block) => ({ ...block, content: block.lines.join("\n").trim() })) };
+    };
+    const titleMatches = (title, pattern) => pattern.test(title);
+
+    const clearImagePreview = () => {
+        if (imagePreviewUrl) URL.revokeObjectURL(imagePreviewUrl);
+        imagePreviewUrl = null;
+        imagePreview.removeAttribute("src");
+        imagePreviewWrap.hidden = true;
+    };
+    imageInput.addEventListener("change", () => {
+        clearImagePreview();
+        const file = imageInput.files?.[0];
+        if (!file) return;
+        imagePreviewUrl = URL.createObjectURL(file);
+        imagePreview.src = imagePreviewUrl;
+        imagePreviewWrap.hidden = false;
+    });
+    document.getElementById("assistantImageClear").addEventListener("click", () => {
+        imageInput.value = "";
+        clearImagePreview();
+    });
+    document.getElementById("assistantClear").addEventListener("click", () => {
+        form.reset();
+        clearImagePreview();
+        output.replaceChildren();
+        output.hidden = true;
+        setStatus("Ready", "ready");
+    });
+    try {
+        const repositories = await requestJson("/api/repositories");
+        const select = document.getElementById("assistantRepository");
+        (repositories.repositories || []).forEach((repo) => select.add(new Option(`${repo.name} (${repo.document_count})`, repo.repository_id)));
+    } catch (error) {
+        setStatus(`Repository filters unavailable: ${error.message}`, "warning");
+    }
+
+    form.addEventListener("submit", async (event) => {
+        event.preventDefault();
+        const button = document.getElementById("assistantSubmit");
+        const topK = Number(document.getElementById("assistantTopK").value);
+        if (!Number.isInteger(topK) || topK < 1 || topK > 10) {
+            setStatus("Top passages must be an integer from 1 to 10.", "warning");
+            return;
+        }
+        const data = new FormData();
+        data.append("question", document.getElementById("assistantQuery").value.trim());
+        data.append("top_k", String(topK));
+        const repository = document.getElementById("assistantRepository").value;
+        const category = document.getElementById("assistantCategory").value;
+        const zone = document.getElementById("assistantZone").value.trim();
+        if (repository) data.append("repository_id", repository);
+        if (category) data.append("category", category);
+        if (zone) data.append("zone", zone);
+        const image = document.getElementById("assistantImage").files[0];
+        if (image) data.append("image", image);
+        button.disabled = true;
+        output.hidden = true;
+        output.replaceChildren();
+        setStatus("Running query understanding, retrieval, and evidence checks…", "loading");
+
+        try {
+            const result = await requestJson("/api/safety-assistant", { method: "POST", body: data });
+            output.replaceChildren();
+
+            const generationFailed = result.generation_status === "failed";
+            const answerParts = splitAnswer(result.answer || "");
+            const direct = answerParts.blocks.find((block) => titleMatches(block.title, /^direct answer$/i));
+            const directText = generationFailed
+                ? (result.generation_error || "AI answer generation failed. Available visual analysis and retrieved passages are shown below.")
+                : result.visual_analysis?.visual_summary?.direct_answer
+                || result.visual_evidence?.visual_summary?.direct_answer
+                || direct?.content || answerParts.intro || result.answer
+                || "The available evidence does not provide enough information to answer.";
+
+            // 1. Direct Answer
+            addBlock(output, "Direct Answer", directText);
+
+            const visual = result.visual_analysis || result.visual_evidence;
+            const assessment = result.safety_assessment;
+
+            // 2. Annotated Workplace Image
+            if (result.annotated_image_url) {
+                const imageSection = document.createElement("section");
+                imageSection.className = "assistant-section";
+                imageSection.append(makeElement("h2", "", "Annotated Workplace Image"));
+                const body = document.createElement("div");
+                body.className = "assistant-output-image";
+                const annotated = document.createElement("img");
+                annotated.alt = "YOLO annotated workplace image";
+                const download = makeElement("button", "button button-muted", "Download annotated image");
+                download.type = "button";
+                download.disabled = true;
+                download.addEventListener("click", () => downloadAuthenticatedMedia(annotated, `vigilantai-${result.analysis_id || "annotated"}.jpg`));
+                body.append(annotated, download);
+                imageSection.append(body);
+                output.append(imageSection);
+                loadAuthenticatedMedia(annotated, result.annotated_image_url).then((url) => { download.disabled = !url; }).catch(() => {
+                    body.replaceChildren(makeElement("p", "assistant-empty-state", "The protected annotated image could not be loaded."));
+                });
+            }
+
+            // 3. People Count Summary (if visual data present)
+            if (visual || assessment) {
+                const countSection = document.createElement("section");
+                countSection.className = "assistant-section";
+                countSection.append(makeElement("h2", "", "People Count Summary"));
+
+                const counts = assessment?.person_counts || {};
+                const unique = counts.unique_people ?? assessment?.unique_person_count ?? visual?.visual_summary?.unique_person_count ?? 0;
+                const raw = counts.raw_detections ?? assessment?.raw_person_detection_count ?? visual?.detected_class_summary?.person ?? unique;
+                const qualifying = counts.qualifying_detections ?? (Array.isArray(assessment?.person_assessments) ? assessment.person_assessments.length : unique);
+                const lowConf = counts.low_confidence_detections ?? Math.max(0, raw - qualifying);
+                const duplicates = counts.duplicate_detections ?? 0;
+
+                const grid = document.createElement("div");
+                grid.className = "assistant-count-grid";
+                const addCountCard = (lbl, val) => {
+                    const c = document.createElement("div");
+                    c.className = "assistant-count-card";
+                    const s = document.createElement("span");
+                    s.textContent = lbl;
+                    const st = document.createElement("strong");
+                    st.textContent = String(val);
+                    c.append(s, st);
+                    grid.append(c);
+                };
+                addCountCard("Assessed Unique People", unique);
+                addCountCard("Raw Person Detections", raw);
+                addCountCard("Qualifying (≥ 0.40)", qualifying);
+                addCountCard("Low-Confidence (< 0.40)", lowConf);
+                addCountCard("Duplicates (IoU > 0.50)", duplicates);
+                countSection.append(grid);
+
+                const explanation = counts.underestimate_explanation
+                    || assessment?.underestimate_explanation
+                    || "The assessed count reflects qualifying, non-duplicate detections. Distant, heavily occluded, or low-confidence workers may be excluded, so it may be lower than the actual number of people in the scene.";
+                const expP = document.createElement("p");
+                expP.className = "assistant-source-location";
+                expP.textContent = explanation;
+                countSection.append(expP);
+
+                output.append(countSection);
+            }
+
+            // 4. PPE Detection Summary — helmets, vests, gloves, boots, goggles and other supported classes
+            if (visual || assessment) {
+                const ppeSection = document.createElement("section");
+                ppeSection.className = "assistant-section";
+                ppeSection.append(makeElement("h2", "", "PPE Detection Summary"));
+
+                const detections = Array.isArray(result.detections) ? result.detections : (visual?.detections || []);
+                const categoryCounts = {};
+                detections.forEach((d) => {
+                    const name = String(d.class_name || "").toLowerCase();
+                    categoryCounts[name] = (categoryCounts[name] || 0) + 1;
+                });
+
+                const supportedCategories = [
+                    { label: "Helmet", key: "helmet" },
+                    { label: "No helmet (explicit model class)", key: "no_helmet" },
+                    { label: "High-Visibility Vest", key: "vest" },
+                    { label: "Gloves", key: "gloves" },
+                    { label: "No gloves (explicit model class)", key: "no_gloves" },
+                    { label: "Boots", key: "boots" },
+                    { label: "No boots (explicit model class)", key: "no_boots" },
+                    { label: "Goggles", key: "goggles" },
+                    { label: "No goggles (explicit model class)", key: "no_goggle" },
+                    { label: "Person", key: "person" },
+                    { label: "None", key: "none" },
+                ];
+
+                const ppeGrid = document.createElement("div");
+                ppeGrid.className = "assistant-count-grid";
+                supportedCategories.forEach((cat) => {
+                    const count = categoryCounts[cat.key] || 0;
+                    const c = document.createElement("div");
+                    c.className = "assistant-count-card";
+                    const s = document.createElement("span");
+                    s.textContent = cat.label;
+                    const st = document.createElement("strong");
+                    st.textContent = `${count} detected`;
+                    c.append(s, st);
+                    ppeGrid.append(c);
+                });
+                ppeSection.append(ppeGrid);
+
+                const unsupportedBox = document.createElement("div");
+                unsupportedBox.className = "assistant-unsupported-box";
+                unsupportedBox.innerHTML = `<strong>Unsupported PPE Categories Notice:</strong> Hearing protection / earplugs, respirators / dust masks, face shields, safety harnesses, and <code>no_vest</code> are not supported by the loaded YOLO model. Compliance for these items cannot be verified automatically and requires dedicated dataset annotation and model retraining.`;
+                ppeSection.append(unsupportedBox);
+
+                if (detections.length) {
+                    const detListTitle = document.createElement("h3");
+                    detListTitle.textContent = `All Individual Detections (${detections.length})`;
+                    ppeSection.append(detListTitle);
+                    const detectionList = document.createElement("ul");
+                    detectionList.className = "assistant-result-list";
+                    detections.forEach((detection) => {
+                        const line = document.createElement("li");
+                        const confidence = Number(detection.confidence);
+                        const confStr = Number.isFinite(confidence) ? `${(confidence * 100).toFixed(1)}%` : "unavailable";
+                        const bbox = Array.isArray(detection.bbox_xyxy) ? ` [${detection.bbox_xyxy.map((v) => Number(v).toFixed(1)).join(", ")}]` : "";
+                        line.textContent = `${detection.class_name || "Unknown class"} · Confidence ${confStr}${bbox}`;
+                        detectionList.append(line);
+                    });
+                    ppeSection.append(detectionList);
+                } else {
+                    ppeSection.append(makeElement("p", "assistant-empty-state", "No supported PPE classes were detected in the image. This does not prove PPE is missing."));
+                }
+                output.append(ppeSection);
+            }
+
+            // 5. Person-Wise PPE Assessment
+            if (assessment) {
+                const assessSection = document.createElement("section");
+                assessSection.className = "assistant-section";
+                assessSection.append(makeElement("h2", "", "Person-Wise PPE Assessment"));
+
+                const configured = Array.isArray(assessment.configured_required_items)
+                    ? assessment.configured_required_items.join(", ")
+                    : Array.isArray(assessment.required_items) ? assessment.required_items.join(", ") : "helmet, vest";
+                const scopeNotice = document.createElement("p");
+                scopeNotice.className = "assistant-source-location";
+                scopeNotice.textContent = `Configured PPE Assessment Score evaluates configured items (${configured}) against automated thresholds. This is not an overall workplace compliance score.`;
+                assessSection.append(scopeNotice);
+
+                const people = Array.isArray(assessment.person_assessments) ? assessment.person_assessments : [];
+                if (!people.length) {
+                    assessSection.append(makeElement("p", "assistant-empty-state", assessment.message || "No person assessments are available."));
+                } else {
+                    const list = document.createElement("div");
+                    people.forEach((person) => {
+                        const card = document.createElement("article");
+                        card.className = "assistant-person-card";
+                        const heading = document.createElement("h3");
+                        const score = Number.isFinite(person.safety_score)
+                            ? ` · ${person.safety_score.toFixed(1)}% Configured PPE Score`
+                            : " · Score Withheld (Insufficient positive evidence)";
+                        heading.textContent = `${person.person_id || "Worker"}${score}`;
+                        card.append(heading);
+
+                        const personMeta = document.createElement("p");
+                        personMeta.className = "assistant-source-location";
+                        const personConf = Number.isFinite(Number(person.person_confidence)) ? `${(Number(person.person_confidence) * 100).toFixed(1)}%` : "unavailable";
+                        const bboxStr = Array.isArray(person.person_bbox_xyxy) ? `[${person.person_bbox_xyxy.map((v) => Number(v).toFixed(1)).join(", ")}]` : "unavailable";
+                        personMeta.textContent = `Detection confidence: ${personConf} · Bounding box: ${bboxStr}`;
+                        card.append(personMeta);
+
+                        const items = Array.isArray(person.assessed_items) ? person.assessed_items : [];
+                        if (items.length) {
+                            const table = document.createElement("div");
+                            items.forEach((item) => {
+                                const row = document.createElement("div");
+                                row.className = "assistant-item-row";
+                                const itemLabel = document.createElement("strong");
+                                itemLabel.textContent = (item.item || "item").toUpperCase();
+                                const pill = document.createElement("span");
+                                const rawStatus = String(item.status || "unknown");
+                                pill.className = `assistant-status-pill ${rawStatus}`;
+                                pill.textContent = rawStatus.replaceAll("_", " ");
+                                const reason = document.createElement("span");
+                                reason.className = "assistant-source-location";
+                                reason.textContent = item.reason || "";
+                                row.append(itemLabel, pill, reason);
+                                table.append(row);
+                            });
+                            card.append(table);
+                        }
+                        list.append(card);
+                    });
+                    assessSection.append(list);
+                }
+
+                const violations = Array.isArray(assessment.violation_details) ? assessment.violation_details : [];
+                const violHeading = document.createElement("h3");
+                violHeading.textContent = `Explicit Model-Indicated PPE Exceptions (${violations.length})`;
+                assessSection.append(violHeading);
+                if (violations.length) {
+                    const ul = document.createElement("ul");
+                    ul.className = "assistant-result-list";
+                    violations.forEach((v) => {
+                        const li = document.createElement("li");
+                        const conf = Number(v.confidence);
+                        const confStr = Number.isFinite(conf) ? `${(conf * 100).toFixed(1)}%` : "unavailable";
+                        li.textContent = `${v.person_id || "Worker"}: ${v.class_name || v.item} (${confStr} confidence)`;
+                        ul.append(li);
+                    });
+                    assessSection.append(ul);
+                } else {
+                    const noViol = document.createElement("p");
+                    noViol.className = "assistant-source-location";
+                    noViol.textContent = "No explicit missing-PPE signals (such as no_helmet, no_gloves, no_boots, no_goggle) were detected. An undetected item is treated as not detected / insufficient evidence, not an automated violation.";
+                    assessSection.append(noViol);
+                }
+
+                output.append(assessSection);
+            }
+
+            // 6. Policy Analysis
+            const policyBlocks = answerParts.blocks.filter((b) => titleMatches(b.title, /relevant workplace policy|policy analysis|policy requirements|relevant policy|policy evidence/i));
+            const hasDocumentBranch = result.query_intent !== "image_analysis";
+            if (hasDocumentBranch || policyBlocks.length || (result.retrieved_sources && result.retrieved_sources.length)) {
+                const policySection = document.createElement("section");
+                policySection.className = "assistant-section";
+                policySection.append(makeElement("h2", "", "Policy Analysis"));
+
+                if (policyBlocks.length) {
+                    policyBlocks.forEach((block) => {
+                        const article = document.createElement("div");
+                        article.className = "assistant-answer-markdown";
+                        if (block.title.toLowerCase() !== "policy analysis") {
+                            article.append(makeElement("h3", "", block.title));
+                        }
+                        const rendered = document.createElement("div");
+                        renderAssistantMarkdown(rendered, block.content);
+                        article.append(rendered);
+                        policySection.append(article);
+                    });
+                } else if ((result.retrieved_sources || result.sources || []).length) {
+                    const p = document.createElement("p");
+                    p.textContent = "Retrieved policy provisions governing the requested safety query are cited in the document passages below.";
+                    policySection.append(p);
+                } else {
+                    policySection.append(makeElement("p", "assistant-empty-state", "No policy analysis was generated because no relevant safety policy documents were matched."));
+                }
+                output.append(policySection);
+            }
+
+            // 7. Policy Applicability
+            const zoneInfo = result.zone_relevance;
+            const applicabilityBlock = answerParts.blocks.find((b) => titleMatches(b.title, /policy applicability/i));
+            if (hasDocumentBranch || zoneInfo || applicabilityBlock) {
+                const zoneSection = document.createElement("section");
+                zoneSection.className = "assistant-section";
+                zoneSection.append(makeElement("h2", "", "Policy Applicability"));
+
+                const classification = zoneInfo?.classification || (zoneInfo?.matched ? "zone_match" : "zone_not_specified");
+                const badge = document.createElement("span");
+                badge.className = `assistant-zone-badge ${classification}`;
+                badge.textContent = classification.replaceAll("_", " ").toUpperCase();
+                zoneSection.append(badge);
+
+                const summaryText = zoneInfo?.summary || applicabilityBlock?.content || "Policy applicability is assessed based strictly on user-supplied parameters.";
+                const p = document.createElement("p");
+                p.className = "assistant-source-location";
+                p.textContent = summaryText;
+                zoneSection.append(p);
+
+                const reminder = document.createElement("p");
+                reminder.className = "assistant-source-location";
+                reminder.style.fontSize = "11px";
+                reminder.textContent = "Note: Policy applicability is evaluated solely against user-supplied zone parameters. Zones are never inferred or guessed from workplace images.";
+                zoneSection.append(reminder);
+
+                output.append(zoneSection);
+            }
+
+            // 8. Corrective Actions
+            const actions = answerParts.blocks.find((b) => titleMatches(b.title, /corrective actions|recommended actions|recommendations/i));
+            if (!generationFailed && (actions?.content || hasDocumentBranch || assessment)) {
+                const actionSection = document.createElement("section");
+                actionSection.className = "assistant-section";
+                actionSection.append(makeElement("h2", "", "Corrective Actions"));
+                if (actions?.content) {
+                    const body = document.createElement("div");
+                    body.className = "assistant-answer-markdown";
+                    renderAssistantMarkdown(body, actions.content);
+                    actionSection.append(body);
+                } else {
+                    const p = document.createElement("p");
+                    p.textContent = "Review PPE status and policy guidelines. Workers with unverified or missing PPE should be issued compliant gear before entering operational zones.";
+                    actionSection.append(p);
+                }
+                const disclaimer = document.createElement("p");
+                disclaimer.className = "assistant-source-location";
+                disclaimer.style.marginTop = "8px";
+                disclaimer.textContent = "Recommendations may require verification by a qualified site safety professional.";
+                actionSection.append(disclaimer);
+                output.append(actionSection);
+            }
+
+            // 9. Retrieved Document Passages and citations
+            if (hasDocumentBranch || (result.retrieved_sources && result.retrieved_sources.length)) {
+                renderAssistantSources(output, result.retrieved_sources || result.sources || []);
+            }
+
+            // 10. Actual LangGraph execution steps
+            const steps = result.workflow_steps || result.execution || [];
+            if (steps.length) {
+                const stepSection = document.createElement("section");
+                stepSection.className = "assistant-section";
+                stepSection.append(makeElement("h2", "", "LangGraph Execution Steps"));
+                const p = document.createElement("p");
+                p.className = "assistant-execution";
+                p.textContent = `Actual executed steps: ${steps.join(" → ")}`;
+                stepSection.append(p);
+                output.append(stepSection);
+            }
+
+            if (generationFailed) {
+                setStatus("Answer generation failed. Available visual results and retrieved passages are preserved below.", "error");
+            } else if (result.validation?.grounding_status === "grounded" || result.validation?.grounding_status === "visual_only") {
+                setStatus("Workflow completed.", "success");
+            } else if (result.validation?.grounding_status === "retrieved_but_no_cited_claims") {
+                setStatus("Evidence retrieved, but no answer claims could be verified. Review the passages below.", "warning");
+            } else {
+                setStatus("Workflow completed with cautionary validation.", "warning");
+            }
+
+            output.hidden = false;
+        } catch (error) {
+            setStatus(error.message || "The safety assistant request failed.", "error");
+        } finally {
+            button.disabled = false;
+        }
+    });
+}
+
 async function startApplication() {
     await VigilantAuth.init();
     await VigilantAuth.requireAuth();
@@ -1960,7 +2864,7 @@ async function startApplication() {
     if (pageName === "analytics") initAnalyticsPage();
     if (pageName === "analysis-detail") initAnalysisDetailPage();
     if (pageName === "settings") initSettingsPage();
-    if (pageName === "visual-policy") initVisualPolicyPage();
+    if (pageName === "safety-assistant") initSafetyAssistantPage();
 }
 
 startApplication().catch((error) => {

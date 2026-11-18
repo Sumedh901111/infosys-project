@@ -228,6 +228,11 @@ def test_openapi_exposes_firebase_bearer_for_protected_operations(api_client):
         json={"query": "What does the safety policy require?"},
     )
     assert unauthenticated_ask.status_code == 401
+    unauthenticated_assistant = client.post(
+        "/api/safety-assistant",
+        data={"query": "What PPE is required?"},
+    )
+    assert unauthenticated_assistant.status_code == 401
 
     docs_response = client.get("/docs")
     assert docs_response.status_code == 200
@@ -253,6 +258,9 @@ def test_openapi_exposes_firebase_bearer_for_protected_operations(api_client):
         {"FirebaseBearer": []}
     ]
     assert operations["/api/analyze-with-policy"]["post"]["security"] == [
+        {"FirebaseBearer": []}
+    ]
+    assert operations["/api/safety-assistant"]["post"]["security"] == [
         {"FirebaseBearer": []}
     ]
 
