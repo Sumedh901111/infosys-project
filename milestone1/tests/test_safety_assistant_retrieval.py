@@ -114,3 +114,16 @@ def test_owner_filter_excludes_other_users_even_when_their_match_scores_higher(m
     )
     assert [hit["chunk_id"] for hit in hits] == ["authorized"]
 
+
+def test_source_type_filter_excludes_inspection_reports_from_policy_results(monkeypatch):
+    _install_entries(monkeypatch, [
+        _entry("inspection", FABRICATION_PASSAGE, category="Inspection Reports"),
+        _entry("policy", FABRICATION_PASSAGE, category="Safety Manuals", distance=0.2),
+    ])
+    hits = vector_store.search(
+        [0.1], top_k=5, owner_uid="worker-a", source_type="authoritative_safety",
+        query_text="What PPE is required in the fabrication zone?",
+    )
+    assert [hit["chunk_id"] for hit in hits] == ["policy"]
+    assert hits[0]["source_type"] == "authoritative_safety"
+

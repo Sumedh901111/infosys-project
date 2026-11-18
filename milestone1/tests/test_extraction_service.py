@@ -75,3 +75,22 @@ def test_scanned_pdf_is_reported_as_ocr_required(tmp_path):
     assert result["status"] == "ocr_required"
     assert result["ocr_required"] is True
     assert result["text"] == ""
+
+
+def test_repeated_pdf_header_footer_removed_from_indexable_sections(tmp_path):
+    path = tmp_path / "repeated.pdf"
+    with fitz.open() as pdf:
+        for page_number in range(1, 4):
+            page = pdf.new_page()
+            page.insert_text((72, 65), "VIGILANT SAFETY MANUAL", fontsize=9)
+            page.insert_text((72, 100), f"Section {page_number} PPE rules", fontsize=16)
+            page.insert_text((72, 130), f"Workers must use helmets in work area {page_number}.", fontsize=11)
+            page.insert_text((72, 780), f"Page {page_number}", fontsize=9)
+        pdf.save(path)
+
+    result = extract_document_text(path, original_filename="repeated.pdf")
+
+    assert result["status"] == "completed"
+    assert "VIGILANT SAFETY MANUAL" not in " ".join(section["text"] for section in result["sections"])
+    assert "Page 1" not in " ".join(section["text"] for section in result["sections"])
+    assert all(f"work area {number}" in " ".join(section["text"] for section in result["sections"]) for number in (1, 2, 3))

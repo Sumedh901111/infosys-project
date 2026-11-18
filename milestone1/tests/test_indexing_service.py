@@ -66,7 +66,12 @@ def test_reindex_upserts_metadata_before_removing_stale_chunks(monkeypatch):
     assert metadata["category"] == "Safety Manuals"
     assert metadata["section_heading"] == "Personal Protective Equipment"
     assert metadata["page"] == 2
+    assert metadata["page_number"] == 2
+    assert metadata["document_id"] == "doc-1"
     assert metadata["owner_uid"] == "firebase-user-1"
+    assert metadata["document_type"] == "Safety Manuals"
+    assert metadata["source_type"] == "authoritative_safety"
+    assert metadata["upload_timestamp"] == ""
     assert removed_ids == ["old-chunk"]
     assert updated_state["chunk_count"] == result["chunk_count"]
     assert updated_state["embedding_model"] == "test-model"

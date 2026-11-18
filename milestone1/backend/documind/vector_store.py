@@ -2,19 +2,25 @@ from __future__ import annotations
 
 import logging
 import re
+from contextlib import contextmanager
+from contextvars import ContextVar
 from difflib import SequenceMatcher
 from pathlib import Path
 from typing import Any
+from uuid import uuid4
+from backend.repositories import classify_source_type
 
 logger = logging.getLogger(__name__)
 _COLLECTION_NAME = "documind_chunks"
 _client = None
 _collection = None
 _persist_dir: Path | None = None
+_active_collection_name = "documind_chunks"
+_collection_override: ContextVar[Any | None] = ContextVar("vigilantai_chroma_collection", default=None)
 
 
 def init_vector_store(persist_directory: Path) -> None:
-    global _client, _collection, _persist_dir
+    global _client, _collection, _persist_dir, _active_collection_name
     persist_directory.mkdir(parents=True, exist_ok=True)
     _persist_dir = persist_directory
 
@@ -26,14 +32,62 @@ def init_vector_store(persist_directory: Path) -> None:
 
     logger.info("Initialising ChromaDB at %s", persist_directory)
     _client = chromadb.PersistentClient(path=str(persist_directory), settings=Settings(anonymized_telemetry=False))
-    _collection = _client.get_or_create_collection(name=_COLLECTION_NAME, metadata={"hnsw:space": "cosine"})
+    name_file = persist_directory / "active_collection.txt"
+    try:
+        candidate_name = name_file.read_text(encoding="utf-8").strip()
+    except OSError:
+        candidate_name = ""
+    _active_collection_name = candidate_name if re.fullmatch(r"documind_chunks(?:_rebuild_[a-f0-9]{12})?", candidate_name) else _COLLECTION_NAME
+    _collection = _client.get_or_create_collection(name=_active_collection_name, metadata={"hnsw:space": "cosine"})
     logger.info("ChromaDB ready – collection '%s' has %d entries", _COLLECTION_NAME, _collection.count())
 
 
 def _ensure_ready():
+    override = _collection_override.get()
+    if override is not None:
+        return override
     if _collection is None:
         raise RuntimeError("Vector store has not been initialised. Call init_vector_store() first.")
     return _collection
+
+
+def create_shadow_collection():
+    """Create a separately persisted collection for a safe whole-index rebuild."""
+    if _client is None:
+        raise RuntimeError("Vector store has not been initialised.")
+    name = f"documind_chunks_rebuild_{uuid4().hex[:12]}"
+    collection = _client.create_collection(name=name, metadata={"hnsw:space": "cosine"})
+    return name, collection
+
+
+@contextmanager
+def use_collection(collection):
+    """Route indexer reads/writes in this request context to a shadow collection."""
+    token = _collection_override.set(collection)
+    try:
+        yield collection
+    finally:
+        _collection_override.reset(token)
+
+
+def activate_collection(collection_name: str) -> str:
+    """Atomically select a validated collection; retain the prior one for rollback."""
+    global _collection, _active_collection_name
+    if _client is None or _persist_dir is None:
+        raise RuntimeError("Vector store has not been initialised.")
+    collection = _client.get_collection(name=collection_name)
+    pointer = _persist_dir / "active_collection.txt"
+    temporary = _persist_dir / f".active_collection.{uuid4().hex}.tmp"
+    temporary.write_text(collection_name, encoding="utf-8")
+    temporary.replace(pointer)
+    previous_name = _active_collection_name
+    _collection = collection
+    _active_collection_name = collection_name
+    return previous_name
+
+
+def active_collection_name() -> str:
+    return _active_collection_name
 
 
 def add_chunks(chunk_ids: list[str], texts: list[str], embeddings: list[list[float]], metadatas: list[dict[str, Any]]) -> int:
@@ -167,6 +221,7 @@ def search(
     owner_uid: str | None = None,
     repository_id: str | None = None,
     category: str | None = None,
+    source_type: str | None = None,
     min_similarity: float = 0.28,
     query_text: str | None = None,
 ) -> list[dict[str, Any]]:
@@ -223,6 +278,15 @@ def search(
             continue
         similarity_filtered += 1
         canonical = _canonical_metadata(meta)
+        resolved_source_type = canonical.get("source_type") or classify_source_type(
+            canonical.get("category"),
+            canonical.get("original_filename") or canonical.get("filename"),
+            canonical.get("title"),
+        )
+        canonical["source_type"] = resolved_source_type
+        canonical.setdefault("document_type", canonical.get("category") or "")
+        if source_type and resolved_source_type != source_type:
+            continue
         hit = {
             "chunk_id": chunk_id,
             "text": text,

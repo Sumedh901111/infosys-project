@@ -578,7 +578,7 @@ def generate_analysis_pdf(record: dict, detector_info: dict | None = None) -> by
             video_note = (
                 "<b>Video Media Analysis:</b> Detections were extracted across streaming video frames. "
                 "Per system design, continuous video frames are not saved as static composite images on disk. "
-                "Full per-frame detections and bounding coordinates are detailed in the Detection Details section."
+                "Detection Details summarizes counts by class and observed frames; unique-worker tracking is reported only when available."
             )
             note_bg = colors.HexColor("#f8fafc")
             note_border = colors.HexColor("#cbd5e1")
@@ -671,60 +671,80 @@ def generate_analysis_pdf(record: dict, detector_info: dict | None = None) -> by
         )
         story.append(Paragraph(empty_det_msg, body_style))
     else:
-        # Build mapping of detection index or box to associated person if available
-        association_map = {}
-        if safety_assessment and "person_assessments" in safety_assessment:
-            for p in safety_assessment["person_assessments"]:
-                p_id = p.get("person_id", "Person")
-                for item in p.get("assessed_items", []):
-                    for ev in item.get("positive_evidence", []):
-                        box_key = tuple(ev.get("bbox_xyxy", []))
-                        association_map[box_key] = f"{p_id} ({item.get('item', 'PPE')})"
-                    for ev in item.get("negative_evidence", []):
-                        box_key = tuple(ev.get("bbox_xyxy", []))
-                        association_map[box_key] = f"{p_id} (Missing {item.get('item', 'PPE')})"
-
-        det_headers = [
-            Paragraph("<b>#</b>", table_header_style),
-            Paragraph("<b>Class</b>", table_header_style),
-            Paragraph("<b>Confidence</b>", table_header_style),
-            Paragraph("<b>Bounding Box [x1, y1, x2, y2]</b>", table_header_style),
-        ]
         if media_type == "video":
-            det_headers.append(Paragraph("<b>Frame</b>", table_header_style))
-            det_headers.append(Paragraph("<b>Association</b>", table_header_style))
-            col_widths = [24, 80, 65, 175, 50, 138]
+            video_summary = (safety_assessment or {}).get("video_summary") or {}
+            total_detections = len(detections)
+            person_detections = sum(1 for det in detections if str(det.get("class_name", "")).casefold() == "person")
+            missing_detections = sum(1 for det in detections if str(det.get("class_name", "")).casefold().startswith("no_"))
+            ppe_detections = sum(1 for det in detections if str(det.get("class_name", "")).casefold() not in {"person", "none"})
+            frames_processed = video_summary.get("frames_processed")
+            unique_workers = video_summary.get("unique_worker_count")
+            story.append(Paragraph(
+                f"<b>Video processing summary:</b> {total_detections} object detections; "
+                f"{person_detections} person detections; {ppe_detections} PPE detections; "
+                f"{missing_detections} explicit model-indicated PPE exceptions. "
+                f"Frames processed: {frames_processed if frames_processed is not None else 'not recorded for this analysis'}. "
+                f"Unique tracked workers: {unique_workers if unique_workers is not None else 'unavailable; cross-frame tracking is not configured'}.",
+                body_style,
+            ))
+            class_summary: dict[str, dict] = {}
+            for detection in detections:
+                label = str(detection.get("class_name") or "Unknown")
+                aggregate = class_summary.setdefault(label, {"count": 0, "frames": set(), "confidence": []})
+                aggregate["count"] += 1
+                if detection.get("frame_index") is not None:
+                    aggregate["frames"].add(detection["frame_index"])
+                confidence = detection.get("confidence")
+                if isinstance(confidence, (int, float)):
+                    aggregate["confidence"].append(float(confidence))
+            det_rows = [[
+                Paragraph("<b>Class</b>", table_header_style),
+                Paragraph("<b>Detection count</b>", table_header_style),
+                Paragraph("<b>Frames observed</b>", table_header_style),
+                Paragraph("<b>Mean confidence</b>", table_header_style),
+            ]]
+            for label, aggregate in sorted(class_summary.items()):
+                confidences = aggregate["confidence"]
+                mean_confidence = f"{sum(confidences) / len(confidences) * 100:.1f}%" if confidences else "N/A"
+                det_rows.append([
+                    Paragraph(label, table_cell_style),
+                    Paragraph(str(aggregate["count"]), table_cell_style),
+                    Paragraph(str(len(aggregate["frames"])) if aggregate["frames"] else "not recorded", table_cell_style),
+                    Paragraph(mean_confidence, table_cell_style),
+                ])
+            det_table = Table(det_rows, colWidths=[CONTENT_WIDTH * 0.34, CONTENT_WIDTH * 0.20, CONTENT_WIDTH * 0.23, CONTENT_WIDTH * 0.23], repeatRows=1)
         else:
-            det_headers.append(Paragraph("<b>Rule Association</b>", table_header_style))
+            association_map = {}
+            if safety_assessment and "person_assessments" in safety_assessment:
+                for person in safety_assessment["person_assessments"]:
+                    person_id = person.get("person_id", "Person")
+                    for item in person.get("assessed_items", []):
+                        for evidence in item.get("positive_evidence", []) + item.get("negative_evidence", []):
+                            association_map[tuple(evidence.get("bbox_xyxy", []))] = f"{person_id} ({item.get('item', 'PPE')})"
+            det_rows = [[
+                Paragraph("<b>#</b>", table_header_style),
+                Paragraph("<b>Class</b>", table_header_style),
+                Paragraph("<b>Confidence</b>", table_header_style),
+                Paragraph("<b>Bounding Box</b>", table_header_style),
+                Paragraph("<b>Rule Association</b>", table_header_style),
+            ]]
+            for idx, det in enumerate(detections, start=1):
+                class_name = str(det.get("class_name", "Unknown"))
+                conf = det.get("confidence")
+                conf_str = f"{float(conf) * 100:.1f}%" if isinstance(conf, (int, float)) else "N/A"
+                bbox = det.get("bbox_xyxy")
+                bbox_str = f"[{bbox[0]:.1f}, {bbox[1]:.1f}, {bbox[2]:.1f}, {bbox[3]:.1f}]" if isinstance(bbox, (list, tuple)) and len(bbox) == 4 else "Unavailable"
+                box_key = tuple(bbox) if isinstance(bbox, (list, tuple)) and len(bbox) == 4 else ()
+                det_rows.append([
+                    Paragraph(str(idx), table_cell_style),
+                    Paragraph(f"<b>{class_name}</b>", table_cell_style),
+                    Paragraph(conf_str, table_cell_style),
+                    Paragraph(f"<font face='Courier' size='7'>{bbox_str}</font>", table_cell_style),
+                    Paragraph(association_map.get(box_key, "—"), table_cell_style),
+                ])
             col_widths = [24, 95, 75, 200, 138]
+            det_table = Table(det_rows, colWidths=col_widths, repeatRows=1)
 
-        det_rows = [det_headers]
-        for idx, det in enumerate(detections, start=1):
-            class_name = str(det.get("class_name", "Unknown"))
-            conf = det.get("confidence")
-            conf_str = f"{float(conf) * 100:.1f}%" if isinstance(conf, (int, float)) else "N/A"
-            bbox = det.get("bbox_xyxy")
-            if isinstance(bbox, (list, tuple)) and len(bbox) == 4:
-                bbox_str = f"[{bbox[0]:.1f}, {bbox[1]:.1f}, {bbox[2]:.1f}, {bbox[3]:.1f}]"
-                box_key = tuple(bbox)
-            else:
-                bbox_str = "Unavailable"
-                box_key = ()
-
-            assoc_str = association_map.get(box_key, "—")
-            row = [
-                Paragraph(str(idx), table_cell_style),
-                Paragraph(f"<b>{class_name}</b>", table_cell_style),
-                Paragraph(conf_str, table_cell_style),
-                Paragraph(f"<font face='Courier' size='7'>{bbox_str}</font>", table_cell_style),
-            ]
-            if media_type == "video":
-                frame_idx = det.get("frame_index", "—")
-                row.append(Paragraph(str(frame_idx), table_cell_style))
-            row.append(Paragraph(assoc_str, table_cell_style))
-            det_rows.append(row)
-
-        det_table = Table(det_rows, colWidths=col_widths, repeatRows=1)
         det_table.setStyle(TableStyle([
             ("BACKGROUND", (0, 0), (-1, 0), colors.HexColor("#1e293b")),
             ("GRID", (0, 0), (-1, -1), 0.5, colors.HexColor("#e2e8f0")),

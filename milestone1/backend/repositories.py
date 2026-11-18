@@ -33,3 +33,17 @@ def normalize_category(value: str | None) -> str:
     raise ValueError(
         "Unsupported document category. Choose one of: " + ", ".join(DOCUMENT_CATEGORIES)
     )
+
+
+def classify_source_type(category: str | None, filename: str | None = None, title: str | None = None) -> str:
+    """Conservatively classify sources without treating unknown uploads as policy."""
+    name = (filename or "").casefold()
+    title_text = (title or "").casefold()
+    if name.startswith("vigilantai_report") or "generated inspection report" in title_text:
+        return "generated_analysis"
+    category_name = (category or "").casefold()
+    if category_name in {"sops", "safety manuals", "policies and guidelines", "training documents"}:
+        return "authoritative_safety"
+    if category_name in {"inspection reports", "audit reports"}:
+        return "inspection_report"
+    return "general_document"

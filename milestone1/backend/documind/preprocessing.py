@@ -18,7 +18,13 @@ def clean_text(value: str) -> str:
 
 
 def _line_signature(line: str) -> str:
-    return re.sub(r"\d+", "#", line.strip().lower())
+    value = line.strip().casefold()
+    # Normalize explicit page counters, but preserve numbers in actual content
+    # (for example, PPE rules for a numbered zone) to avoid deleting it as boilerplate.
+    value = re.sub(r"\bpage\s*\d+(?:\s+of\s+\d+)?\b", "page #", value)
+    if re.fullmatch(r"\d+", value):
+        return "#"
+    return value
 
 
 def strip_repeated_headers_footers(pages: list[dict]) -> list[dict]:
@@ -32,16 +38,20 @@ def strip_repeated_headers_footers(pages: list[dict]) -> list[dict]:
         lines = [line.strip() for line in page["text"].splitlines() if line.strip()]
         if not lines:
             continue
-        header_counts[_line_signature(lines[0])] += 1
-        footer_counts[_line_signature(lines[-1])] += 1
+        if len(lines[0]) <= 120 and not re.search(r"[.!?;:]$", lines[0]):
+            header_counts[_line_signature(lines[0])] += 1
+        if len(lines[-1]) <= 120 and not re.search(r"[.!?;:]$", lines[-1]):
+            footer_counts[_line_signature(lines[-1])] += 1
         if len(lines) > 1:
-            footer_counts[_line_signature(lines[-2])] += 1
+            if len(lines[-2]) <= 120 and not re.search(r"[.!?;:]$", lines[-2]):
+                footer_counts[_line_signature(lines[-2])] += 1
 
     threshold = max(2, len(text_pages) * 0.6)
     repeated_headers = {key for key, count in header_counts.items() if count >= threshold and key}
     repeated_footers = {key for key, count in footer_counts.items() if count >= threshold and key}
 
     cleaned_pages = []
+    repeated = repeated_headers | repeated_footers
     for page in pages:
         lines = (page.get("text") or "").splitlines()
         kept = []
@@ -53,7 +63,25 @@ def strip_repeated_headers_footers(pages: list[dict]) -> list[dict]:
             if re.fullmatch(r"(page\s*)?#+\s*(of\s*#+)?", signature):
                 continue
             kept.append(line)
-        cleaned_pages.append({**page, "text": clean_text("\n".join(kept))})
+        cleaned_page = {**page, "text": clean_text("\n".join(kept))}
+
+        def clean_units(units: list[dict]) -> list[dict]:
+            result = []
+            for unit in units:
+                text_lines = (unit.get("text") or "").splitlines()
+                text = clean_text("\n".join(
+                    line for line in text_lines
+                    if _line_signature(line) not in repeated
+                ))
+                if text:
+                    result.append({**unit, "text": text})
+            return result
+
+        if page.get("sections"):
+            cleaned_page["sections"] = clean_units(page["sections"])
+        if page.get("tables"):
+            cleaned_page["tables"] = clean_units(page["tables"])
+        cleaned_pages.append(cleaned_page)
     return cleaned_pages
 
 
@@ -79,6 +107,26 @@ def preprocess_extracted_document(data: dict) -> dict:
         cleaned_pages.append(cleaned)
 
     full_text = "\n\n".join(page["text"] for page in cleaned_pages)
+    # Keep the top-level indexing representation in sync with cleaned page text;
+    # otherwise chunking can reintroduce headers and footers stripped above.
+    cleaned_sections = []
+    cleaned_tables = []
+    for page in cleaned_pages:
+        page_number = page.get("page")
+        for section in page.get("sections", []):
+            cleaned_sections.append({**section, "page": section.get("page", page_number)})
+        for table in page.get("tables", []):
+            cleaned_tables.append({**table, "page": table.get("page", page_number)})
+    sections = cleaned_sections or [
+        {**section, "text": clean_text(section.get("text", ""))}
+        for section in data.get("sections", [])
+        if clean_text(section.get("text", ""))
+    ]
+    tables = cleaned_tables or [
+        {**table, "text": clean_text(table.get("text", ""))}
+        for table in data.get("tables", [])
+        if clean_text(table.get("text", ""))
+    ]
     ocr_required = bool(data.get("ocr_required"))
     error = data.get("error")
     if error:
@@ -101,8 +149,8 @@ def preprocess_extracted_document(data: dict) -> dict:
         "character_count": len(full_text),
         "text": full_text if status == "completed" else full_text,
         "pages": cleaned_pages,
-        "sections": data.get("sections") or [],
-        "tables": data.get("tables") or [],
+        "sections": sections,
+        "tables": tables,
         "dates": data.get("dates") or [],
         "metadata": data.get("metadata") or {},
         "safety_rules": data.get("safety_rules") or [],

@@ -84,3 +84,66 @@ def test_inference_retains_all_classes_and_logs_raw_and_filtered(monkeypatch, tm
     for class_id, class_name in CLASS_NAMES.items():
         assert f"'class_id': {class_id}" in caplog.text
         assert f"'class_name': '{class_name}'" in caplog.text
+
+
+def test_video_annotation_records_one_frame_per_sample_and_preserves_duration(monkeypatch, tmp_path):
+    plot_calls = []
+    class FakeFrame:
+        shape = (32, 32, 3)
+
+    results = []
+    for _ in range(6):
+        results.append(SimpleNamespace(
+            names=CLASS_NAMES,
+            boxes=[Box(0, 0.91), Box(6, 0.95)],
+            plot=lambda: plot_calls.append(True) or FakeFrame(),
+        ))
+
+    class FakeModel:
+        def predict(self, **_kwargs):
+            return iter(results)
+
+    class FakeCapture:
+        def __init__(self, _path):
+            pass
+
+        def get(self, _prop):
+            return 30.0
+
+        def release(self):
+            pass
+
+    writer_calls = {}
+
+    class FakeWriter:
+        def __init__(self, path, _fourcc, fps, _size):
+            writer_calls.update(path=path, fps=fps, frames=[])
+
+        def isOpened(self):
+            return True
+
+        def write(self, frame):
+            writer_calls["frames"].append(frame)
+
+        def release(self):
+            from pathlib import Path
+            Path(writer_calls["path"]).write_bytes(b"test-video")
+
+    monkeypatch.setattr(detector, "_load_model", lambda: FakeModel())
+    monkeypatch.setattr(detector, "_selected_class_ids", tuple(range(11)))
+    monkeypatch.setattr(detector, "_model_key", (str(tmp_path / "best.pt"), 1, ""))
+    monkeypatch.setattr(detector, "ANNOTATED_DIR", tmp_path / "annotated")
+    monkeypatch.setattr(detector.cv2, "VideoCapture", FakeCapture)
+    monkeypatch.setattr(detector.cv2, "VideoWriter", FakeWriter)
+    monkeypatch.setattr(detector.cv2, "VideoWriter_fourcc", lambda *args: args)
+    monkeypatch.setenv("VIDEO_FRAME_INTERVAL", "2")
+
+    output = detector.run_ppe_inference(tmp_path / "input.mp4", "video")
+
+    assert len(plot_calls) == 3
+    assert len(writer_calls["frames"]) == 3
+    assert writer_calls["fps"] == 15.0
+    assert output["video_summary"]["total_frames"] == 6
+    assert output["video_summary"]["frames_processed"] == 3
+    assert output["video_summary"]["person_detections"] == 3
+    assert output["video_summary"]["unique_worker_count"] is None

@@ -7,6 +7,7 @@ from typing import Any
 from fastapi import HTTPException
 
 from backend.database import get_document_record, update_document_index_state
+from backend.repositories import classify_source_type
 from .chunking import chunk_document
 from .embeddings import embed_texts, get_model_name
 from .vector_store import add_chunks, get_document_chunk_ids, is_document_indexed, remove_ids
@@ -18,6 +19,7 @@ def index_extracted_document(
     *,
     owner_uid: str,
     reindex: bool = False,
+    persist_status: bool = True,
 ) -> dict[str, Any]:
     doc_id = stored_name.rsplit(".", 1)[0]
     record = get_document_record(stored_name) or {}
@@ -51,6 +53,12 @@ def index_extracted_document(
         repository_name=record.get("repository_name"),
         category=record.get("category"),
         owner_uid=owner_uid,
+        upload_timestamp=record.get("created_at"),
+        source_type=classify_source_type(
+            record.get("category"),
+            record.get("original_filename") or extracted.get("original_filename"),
+            extracted.get("title") or record.get("title"),
+        ),
     )
     if not chunks:
         raise HTTPException(status_code=422, detail="No chunks produced from document text.")
@@ -67,10 +75,13 @@ def index_extracted_document(
         {
             "chunk_id": chunk["chunk_id"],
             "doc_id": chunk["doc_id"],
+            "document_id": chunk.get("document_id") or chunk["doc_id"],
             "source": chunk.get("source") or chunk.get("original_filename") or chunk["filename"],
             "filename": chunk["filename"],
             "original_filename": chunk.get("original_filename") or chunk["filename"],
             "file_type": chunk.get("file_type") or "",
+            "document_type": chunk.get("document_type") or "",
+            "source_type": chunk.get("source_type") or "general_document",
             "stored_name": chunk["stored_name"],
             "repository_id": chunk.get("repository_id") or "",
             "repository": chunk.get("repository") or "",
@@ -80,6 +91,8 @@ def index_extracted_document(
             "section_heading": chunk.get("section_heading") or "",
             "chunk_index": chunk["chunk_index"],
             "page": "" if chunk.get("page") is None else chunk["page"],
+            "page_number": "" if chunk.get("page") is None else chunk["page"],
+            "upload_timestamp": chunk.get("upload_timestamp") or "",
             "owner_id": owner_uid,
             "owner_uid": owner_uid,
         }
@@ -105,14 +118,16 @@ def index_extracted_document(
             ) from error
 
     indexed_at = datetime.now(timezone.utc).isoformat()
-    update_document_index_state(
-        stored_name,
-        indexed=True,
-        indexing_status="indexed",
-        chunk_count=added,
-        embedding_model=get_model_name(),
-        indexed_at=indexed_at,
-    )
+    if persist_status:
+        update_document_index_state(
+            stored_name,
+            indexed=True,
+            indexing_status="indexed",
+            chunk_count=added,
+            embedding_model=get_model_name(),
+            indexed_at=indexed_at,
+            owner_uid=owner_uid,
+        )
     return {
         "message": "Document indexed successfully.",
         "stored_name": stored_name,

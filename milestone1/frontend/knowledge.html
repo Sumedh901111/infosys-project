@@ -79,6 +79,15 @@
                                 <option>Training Documents</option><option>Other Documents</option>
                             </select>
                         </label>
+                        <label>Document type
+                            <select id="knowledgeSourceType">
+                                <option value="">All document types</option>
+                                <option value="authoritative_safety">Authoritative safety documents</option>
+                                <option value="inspection_report">Inspection and audit reports</option>
+                                <option value="generated_analysis">Generated AI analyses</option>
+                                <option value="general_document">Other documents</option>
+                            </select>
+                        </label>
                         <button type="submit">Search</button>
                     </form>
                     <p id="knowledgeNotice" class="knowledge-notice" role="status" aria-live="polite">Search document passages to view source-backed results.</p>
@@ -157,6 +166,7 @@
                         mode: document.getElementById("knowledgeMode").value,
                         repository_id: document.getElementById("knowledgeRepository").value || null,
                         category: document.getElementById("knowledgeCategory").value || null,
+                        source_type: document.getElementById("knowledgeSourceType").value || null,
                     }),
                 });
                 const results = response.results || [];
@@ -174,7 +184,7 @@
                     const hasSimilarity = result.similarity !== null && result.similarity !== undefined
                         && Number.isFinite(Number(result.similarity));
                     const score = hasSimilarity ? Number(result.similarity).toFixed(3) : "n/a";
-                    reference.textContent = [result.repository, result.category, result.section_heading, location, `Similarity ${score}`].filter(Boolean).join(" · ");
+                    reference.textContent = [result.repository, result.category, result.source_type?.replaceAll("_", " "), result.section_heading, location, `Similarity ${score}`].filter(Boolean).join(" · ");
                     const preview = document.createElement("p");
                     const text = result.text || result.snippet || "";
                     preview.textContent = text.length > 420 ? `${text.slice(0, 420)}…` : text;
@@ -187,6 +197,42 @@
                         fullText.textContent = text;
                         details.append(summary, fullText);
                         card.append(details);
+                    }
+                    if (result.stored_name) {
+                        const openSource = document.createElement("button");
+                        openSource.type = "button";
+                        openSource.className = "secondary";
+                        openSource.textContent = "Open original source";
+                        openSource.addEventListener("click", async () => {
+                            setKnowledgeNotice("Opening original source...");
+                            const tab = window.open("about:blank", "_blank");
+                            if (!tab) {
+                                setKnowledgeNotice("Allow pop-ups to open the source document.", true);
+                                return;
+                            }
+                            tab.opener = null;
+                            let objectUrl = null;
+                            try {
+                                const response = await VigilantAuth.authorizedFetch(`/api/documents/${encodeURIComponent(result.stored_name)}/download`);
+                                if (!response.ok) throw await responseError(response);
+                                const blob = await response.blob();
+                                const mime = result.file_type === "PDF" ? "application/pdf" : blob.type;
+                                objectUrl = URL.createObjectURL(new Blob([blob], { type: mime || "application/octet-stream" }));
+                                tab.location.replace(objectUrl);
+                                const cleanup = window.setInterval(() => {
+                                    if (tab.closed) {
+                                        window.clearInterval(cleanup);
+                                        URL.revokeObjectURL(objectUrl);
+                                    }
+                                }, 1000);
+                                setKnowledgeNotice("Original source opened.");
+                            } catch (error) {
+                                if (objectUrl) URL.revokeObjectURL(objectUrl);
+                                if (!tab.closed) tab.close();
+                                setKnowledgeNotice(error.message, true);
+                            }
+                        });
+                        card.append(openSource);
                     }
                     return card;
                 });

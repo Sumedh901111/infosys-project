@@ -4,9 +4,12 @@ import hashlib
 import re
 from typing import Any
 
-DEFAULT_CHUNK_SIZE = 900
-DEFAULT_CHUNK_OVERLAP = 120
-SENTENCE_SPLIT = re.compile(r"(?<=[.!?])\s+(?=[A-Z0-9])")
+# Word-like tokens are a deterministic, dependency-free approximation. The
+# embedding model's tokenizer is unavailable here without loading the model.
+DEFAULT_CHUNK_SIZE = 450
+DEFAULT_CHUNK_OVERLAP = 75
+TOKEN_PATTERN = re.compile(r"\w+|[^\w\s]", re.UNICODE)
+SENTENCE_SPLIT = re.compile(r"(?<=[.!?])\s+(?=[A-Z0-9\"'(])")
 
 
 def chunk_document(
@@ -19,6 +22,8 @@ def chunk_document(
     repository_name: str | None = None,
     category: str | None = None,
     owner_uid: str | None = None,
+    upload_timestamp: str | None = None,
+    source_type: str | None = None,
 ) -> list[dict[str, Any]]:
     if chunk_size < 1:
         raise ValueError("chunk_size must be >= 1")
@@ -30,38 +35,38 @@ def chunk_document(
     filename: str = extracted.get("original_filename") or extracted.get("filename") or stored_name
     doc_id: str = stored_name.rsplit(".", 1)[0]
     units = _section_units(extracted)
-    if not units:
-        return []
-
     chunks: list[dict[str, Any]] = []
     chunk_index = 0
     for unit in units:
         page_number = unit.get("page")
-        heading = unit.get("section_heading")
-        section = unit.get("section")
-        subsection = unit.get("subsection")
-        text = unit["text"]
-        for piece in _split_unit(text, chunk_size, chunk_overlap):
-            chunk_id = _make_chunk_id(doc_id, chunk_index, piece)
+        heading = unit.get("section_heading") or ""
+        prefix = f"Section: {heading}\n\n" if heading else ""
+        for piece in _split_unit(unit["text"], chunk_size, chunk_overlap):
+            contextual_text = prefix + piece
             chunks.append({
-                "chunk_id": chunk_id,
+                "chunk_id": _make_chunk_id(doc_id, chunk_index, contextual_text),
                 "doc_id": doc_id,
+                "document_id": doc_id,
                 "source": filename,
                 "filename": filename,
                 "original_filename": filename,
                 "file_type": extracted.get("file_type") or stored_name.rsplit(".", 1)[-1].upper(),
+                "document_type": extracted.get("document_type") or category or "",
+                "source_type": source_type or "general_document",
                 "stored_name": stored_name,
                 "repository_id": repository_id or "",
                 "repository": repository_name or "",
                 "category": category or "",
-                "section": section or "",
-                "subsection": subsection or "",
-                "section_heading": heading or "",
+                "section": unit.get("section") or "",
+                "subsection": unit.get("subsection") or "",
+                "section_heading": heading,
                 "chunk_index": chunk_index,
                 "page": page_number,
+                "page_number": page_number,
+                "upload_timestamp": upload_timestamp or "",
                 "owner_id": owner_uid or "",
                 "owner_uid": owner_uid or "",
-                "text": piece,
+                "text": contextual_text,
             })
             chunk_index += 1
     return chunks
@@ -85,100 +90,137 @@ def _section_units(extracted: dict[str, Any]) -> list[dict[str, Any]]:
             "text": text,
         })
 
-    if units:
-        return units
-
-    for page_entry in extracted.get("pages", []):
-        page_sections = page_entry.get("sections") or []
-        if page_sections:
-            for section in page_sections:
-                text = (section.get("text") or "").strip()
-                if text:
-                    units.append({
-                        "page": section.get("page", page_entry.get("page")),
-                        "section": (section.get("section") or section.get("heading") or "").strip(),
-                        "subsection": (section.get("subsection") or "").strip(),
-                        "section_heading": (section.get("heading") or section.get("section_heading") or "").strip(),
-                        "text": text,
-                    })
-            continue
-        text = (page_entry.get("text") or "").strip()
-        if text:
-            units.append({
-                "page": page_entry.get("page"),
-                "section": "",
-                "subsection": "",
-                "section_heading": "",
-                "text": text,
-            })
+    if not units:
+        for page_entry in extracted.get("pages", []):
+            page_sections = page_entry.get("sections") or []
+            if page_sections:
+                for section in page_sections:
+                    text = (section.get("text") or "").strip()
+                    if text:
+                        heading = (section.get("heading") or section.get("section_heading") or "").strip()
+                        units.append({
+                            "page": section.get("page", page_entry.get("page")),
+                            "section": (section.get("section") or heading).strip(),
+                            "subsection": (section.get("subsection") or "").strip(),
+                            "section_heading": heading,
+                            "text": text,
+                        })
+                continue
+            text = (page_entry.get("text") or "").strip()
+            if text:
+                units.append({
+                    "page": page_entry.get("page"), "section": "", "subsection": "",
+                    "section_heading": "", "text": text,
+                })
 
     if not units:
         full_text = (extracted.get("text") or "").strip()
         if full_text:
             units.append({"page": None, "section": "", "subsection": "", "section_heading": "", "text": full_text})
+
+    # PDF tables are kept separately by extraction. Include them as coherent
+    # passages, while avoiding duplicate DOCX tables already embedded in sections.
+    existing_text = [re.sub(r"\s+", " ", unit["text"]).casefold() for unit in units]
+    for table in extracted.get("tables", []):
+        text = (table.get("text") or "").strip()
+        normalized = re.sub(r"\s+", " ", text).casefold()
+        if not normalized or any(normalized in existing for existing in existing_text):
+            continue
+        page = table.get("page")
+        heading = table.get("heading") or f"Table {table.get('table_index', '')}".strip()
+        units.append({
+            "page": page, "section": heading, "subsection": "", "section_heading": heading,
+            "text": f"Table contents:\n{text}",
+        })
+        existing_text.append(normalized)
     return units
+
+
+def _token_spans(text: str) -> list[tuple[int, int]]:
+    return [(match.start(), match.end()) for match in TOKEN_PATTERN.finditer(text)]
+
+
+def _token_count(text: str) -> int:
+    return len(_token_spans(text))
 
 
 def _split_unit(text: str, chunk_size: int, chunk_overlap: int) -> list[str]:
     paragraphs = [part.strip() for part in re.split(r"\n\s*\n", text) if part.strip()]
-    if not paragraphs:
-        return []
-
-    packed: list[str] = []
-    current = ""
+    chunks: list[str] = []
+    current: list[str] = []
+    current_tokens = 0
     for paragraph in paragraphs:
-        if len(paragraph) > chunk_size:
+        para_tokens = _token_count(paragraph)
+        if para_tokens > chunk_size:
             if current:
-                packed.append(current.strip())
-                current = ""
-            packed.extend(_split_long_paragraph(paragraph, chunk_size, chunk_overlap))
+                chunks.append("\n\n".join(current))
+                current, current_tokens = [], 0
+            chunks.extend(_split_long_paragraph(paragraph, chunk_size, chunk_overlap))
             continue
-        candidate = f"{current}\n\n{paragraph}".strip() if current else paragraph
-        if len(candidate) <= chunk_size:
-            current = candidate
+        candidate_tokens = current_tokens + para_tokens
+        if current and candidate_tokens > chunk_size:
+            chunks.append("\n\n".join(current))
+            overlap = _tail_by_tokens(current, chunk_overlap)
+            current = [overlap, paragraph] if overlap else [paragraph]
+            current_tokens = _token_count(overlap) + para_tokens
         else:
-            packed.append(current.strip())
-            current = paragraph
+            current.append(paragraph)
+            current_tokens = candidate_tokens
     if current:
-        packed.append(current.strip())
-    return packed
+        chunks.append("\n\n".join(current))
+    return [chunk.strip() for chunk in chunks if chunk.strip()]
 
 
 def _split_long_paragraph(text: str, chunk_size: int, chunk_overlap: int) -> list[str]:
     sentences = [part.strip() for part in SENTENCE_SPLIT.split(text) if part.strip()]
     if not sentences:
-        return _character_windows(text, chunk_size, chunk_overlap)
-
-    pieces: list[str] = []
-    current = ""
+        sentences = [text]
+    chunks: list[str] = []
+    current: list[str] = []
+    current_tokens = 0
     for sentence in sentences:
-        if len(sentence) > chunk_size:
+        sentence_tokens = _token_count(sentence)
+        if sentence_tokens > chunk_size:
             if current:
-                pieces.append(current.strip())
-                current = ""
-            pieces.extend(_character_windows(sentence, chunk_size, chunk_overlap))
+                chunks.append(" ".join(current))
+                current, current_tokens = [], 0
+            chunks.extend(_split_by_token_windows(sentence, chunk_size, chunk_overlap))
             continue
-        candidate = f"{current} {sentence}".strip() if current else sentence
-        if len(candidate) <= chunk_size:
-            current = candidate
+        if current and current_tokens + sentence_tokens > chunk_size:
+            chunks.append(" ".join(current))
+            overlap = _tail_by_tokens(current, chunk_overlap)
+            current = [overlap, sentence] if overlap else [sentence]
+            current_tokens = _token_count(overlap) + sentence_tokens
         else:
-            pieces.append(current.strip())
-            current = sentence
+            current.append(sentence)
+            current_tokens += sentence_tokens
     if current:
-        pieces.append(current.strip())
-    return pieces
+        chunks.append(" ".join(current))
+    return chunks
 
 
-def _character_windows(text: str, chunk_size: int, chunk_overlap: int) -> list[str]:
-    pieces = []
-    start = 0
+def _split_by_token_windows(text: str, chunk_size: int, chunk_overlap: int) -> list[str]:
+    spans = _token_spans(text)
+    if not spans:
+        return []
     step = max(1, chunk_size - chunk_overlap)
-    while start < len(text):
-        piece = text[start:start + chunk_size].strip()
-        if piece:
-            pieces.append(piece)
-        start += step
-    return pieces
+    result = []
+    for start in range(0, len(spans), step):
+        end = min(start + chunk_size, len(spans))
+        result.append(text[spans[start][0]:spans[end - 1][1]].strip())
+        if end == len(spans):
+            break
+    return result
+
+
+def _tail_by_tokens(parts: list[str], overlap: int) -> str:
+    if overlap <= 0:
+        return ""
+    joined = " ".join(parts)
+    spans = _token_spans(joined)
+    if len(spans) <= overlap:
+        return joined
+    return joined[spans[-overlap][0]:].strip()
 
 
 def _make_chunk_id(doc_id: str, chunk_index: int, text: str) -> str:

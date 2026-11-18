@@ -6,6 +6,7 @@ from pathlib import Path
 from fastapi import HTTPException
 
 from .config import EXTRACTED_DIR
+from backend.repositories import classify_source_type
 
 
 def keyword_search_documents(
@@ -13,6 +14,7 @@ def keyword_search_documents(
     owner_uid: str | None = None,
     repository_id: str | None = None,
     category: str | None = None,
+    source_type: str | None = None,
 ) -> list[dict]:
     query_text = query.strip().lower()
     if not query_text:
@@ -43,6 +45,11 @@ def keyword_search_documents(
             continue
 
         filename = record.get("original_filename") or data.get("filename") or json_path.name
+        document_source_type = classify_source_type(
+            record.get("category"), filename, data.get("title") or record.get("title")
+        )
+        if source_type and document_source_type != source_type:
+            continue
         for page in data.get("pages", []):
             page_units = page.get("sections") or [{"heading": None, "text": page.get("text", "")}]
             for unit in page_units:
@@ -60,6 +67,9 @@ def keyword_search_documents(
                     "repository": record.get("repository_name") or "",
                     "repository_id": record.get("repository_id") or "",
                     "category": record.get("category") or "",
+                    "document_type": record.get("category") or "",
+                    "source_type": document_source_type,
+                    "file_type": record.get("file_type") or "",
                     "section_heading": unit.get("heading") or "",
                     "page": page.get("page"),
                     "snippet": page_text[start:end].strip(),

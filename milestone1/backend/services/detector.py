@@ -277,19 +277,21 @@ def run_ppe_inference(media_path: Path, media_type: str) -> dict:
             raw_model_detections = []
             annotation_result = None
             annotated_frames = []
+            total_frames = 0
+            frames_processed = 0
             for frame_index, result in enumerate(results):
+                total_frames = frame_index + 1
                 # Apply frame sampling for video to reduce processing load
                 if media_type == "video":
                     frame_interval = int(os.getenv("VIDEO_FRAME_INTERVAL", "5"))
                     if frame_interval > 1 and (frame_index % frame_interval) != 0:
                         continue
+                    frames_processed += 1
                 if media_type == "image":
                     annotation_result = result
                 names = _name_mapping(result.names)
                 boxes = result.boxes
-                if boxes is None:
-                    continue
-                for box in boxes:
+                for box in boxes if boxes is not None else []:
                     class_id = int(box.cls.item())
                     class_name = names.get(class_id)
                     confidence = round(float(box.conf.item()), 6)
@@ -312,9 +314,11 @@ def run_ppe_inference(media_path: Path, media_type: str) -> dict:
                     }
                     if media_type == "video":
                         detection["frame_index"] = frame_index
-                        # Capture annotated frame for video output
-                        annotated_frames.append(result.plot())
                     detections.append(detection)
+                if media_type == "video":
+                    # Save exactly one frame for each sampled input frame, even
+                    # when it contains zero detections.
+                    annotated_frames.append(result.plot())
     except Exception as error:
         logger.exception("PPE inference failed for a validated upload")
         raise DetectorError(
@@ -363,26 +367,27 @@ def run_ppe_inference(media_path: Path, media_type: str) -> dict:
             out_path = ANNOTATED_DIR / annotated_filename
             cap = cv2.VideoCapture(str(media_path))
             fps = cap.get(cv2.CAP_PROP_FPS)
-            if not fps or fps != fps:
+            if not fps or fps != fps or fps <= 0:
                 fps = 20.0
             cap.release()
+            output_fps = max(1.0, fps / max(1, frame_interval))
             writer = None
             for frame_img in annotated_frames:
                 if writer is None:
                     height, width = frame_img.shape[:2]
                     # Try H.264 (avc1) first – widely supported in browsers
                     fourcc = cv2.VideoWriter_fourcc(*"avc1")
-                    writer = cv2.VideoWriter(str(out_path), fourcc, fps, (width, height))
+                    writer = cv2.VideoWriter(str(out_path), fourcc, output_fps, (width, height))
                     if not writer.isOpened():
                         # Fallback to mp4v (MPEG-4 Visual)
                         fourcc = cv2.VideoWriter_fourcc(*"mp4v")
-                        writer = cv2.VideoWriter(str(out_path), fourcc, fps, (width, height))
+                        writer = cv2.VideoWriter(str(out_path), fourcc, output_fps, (width, height))
                         if not writer.isOpened():
                             # Final fallback to XVID AVI
                             fourcc = cv2.VideoWriter_fourcc(*"XVID")
                             annotated_filename = f"{uuid4().hex}.avi"
                             out_path = ANNOTATED_DIR / annotated_filename
-                            writer = cv2.VideoWriter(str(out_path), fourcc, fps, (width, height))
+                            writer = cv2.VideoWriter(str(out_path), fourcc, output_fps, (width, height))
                 writer.write(frame_img)
             if writer is not None:
                 writer.release()
@@ -397,7 +402,23 @@ def run_ppe_inference(media_path: Path, media_type: str) -> dict:
             (ANNOTATED_DIR / annotated_filename).unlink(missing_ok=True)
             annotated_filename = None
 
+    video_summary = None
+    if media_type == "video":
+        person_detections = sum(1 for item in detections if _normalize_name(item.get("class_name", "")) == "person")
+        explicit_missing = sum(1 for item in detections if _normalize_name(item.get("class_name", "")).startswith("no "))
+        video_summary = {
+            "total_frames": total_frames,
+            "frames_processed": frames_processed,
+            "frame_sampling_interval": max(1, frame_interval),
+            "total_object_detections": len(detections),
+            "person_detections": person_detections,
+            "ppe_detections": sum(1 for item in detections if _normalize_name(item.get("class_name", "")) not in {"person", "none"}),
+            "explicit_missing_ppe_detections": explicit_missing,
+            "unique_worker_count": None,
+            "unique_worker_count_status": "unavailable; no cross-frame tracking is configured",
+        }
     return {
         "detections": detections,
         "annotated_filename": annotated_filename,
+        "video_summary": video_summary,
     }

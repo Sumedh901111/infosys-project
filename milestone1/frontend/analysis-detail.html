@@ -43,6 +43,7 @@
             <section class="detail-content-grid">
                 <article class="panel detail-detections-panel">
                     <div class="section-heading"><div><p class="kicker">MODEL OUTPUT</p><h2>Detected classes</h2></div></div>
+                    <p id="detailDetectionSummary" class="muted-copy"></p>
                     <ul id="detailDetections" class="detail-detections" hidden></ul>
                     <p id="detailDetectionEmpty" class="chart-empty" hidden></p>
                     <p id="detailFailure" class="notice error" hidden></p>
@@ -57,6 +58,11 @@
                     <p id="detailAnnotationEmpty" class="chart-empty" hidden>No annotated image was generated for this analysis.</p>
                     <button id="downloadAnnotated" class="button button-muted" type="button" hidden>Download annotated media</button>
                 </article>
+            </section>
+            <section id="detailVideoSummary" class="panel person-safety-panel" hidden>
+                <div class="section-heading"><div><p class="kicker">VIDEO PROCESSING</p><h2>Frame and detection summary</h2></div></div>
+                <p id="detailVideoMetrics" class="muted-copy"></p>
+                <p id="detailVideoTracking" class="muted-copy"></p>
             </section>
             <section class="panel person-safety-panel">
                 <div class="section-heading"><div><p class="kicker">PERSON-LEVEL RULE ASSESSMENT</p><h2>Safety scores and PPE evidence</h2></div><span id="safetyAssessmentStatus" class="status-tag">Loading assessment</span></div>

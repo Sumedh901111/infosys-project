@@ -194,14 +194,27 @@ def _retrieve(state, embed, search) -> dict:
     retrieval_query = query
     if summary:
         retrieval_query += " Visual PPE evidence: " + ", ".join(f"{key} {value}" for key, value in summary.items())
+    source_type = _requested_source_type(query)
     hits = search(
         embed(retrieval_query), top_k=min(state.get("top_k", 5), 3), owner_uid=state.get("owner_uid"),
-        repository_id=state.get("repository_id"), category=state.get("category"), query_text=retrieval_query,
+        repository_id=state.get("repository_id"), category=state.get("category"),
+        source_type=source_type, query_text=retrieval_query,
     )
     logger.info("Safety Assistant retrieval complete: intent=%s returned_chunks=%d", state.get("query_intent"), len(hits))
     if not hits:
         logger.warning("Safety Assistant retrieval returned zero chunks for intent=%s", state.get("query_intent"))
     return {"hits": hits, "executed_nodes": {"document_retrieval"}}
+
+
+def _requested_source_type(query: str) -> str | None:
+    lowered = query.casefold()
+    if re.search(r"\b(inspection report|audit report|inspection finding|audit finding|historical finding)\b", lowered):
+        return "inspection_report"
+    if re.search(r"\b(generated ai analysis|vigilantai report|my analysis report|analysis pdf)\b", lowered):
+        return "generated_analysis"
+    if _POLICY_INTENT.search(query):
+        return "authoritative_safety"
+    return None
 
 
 def _fuse(state) -> dict:

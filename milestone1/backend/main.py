@@ -1,6 +1,7 @@
 
 from pathlib import Path
 from datetime import date
+import mimetypes
 import json
 import logging
 import re
@@ -33,6 +34,7 @@ from backend.database import (
     register_media_upload,
     update_document_extraction_state,
     update_document_indexed,
+    update_document_index_state,
 )
 from backend.config import DOCUMENT_UPLOAD_DIR, MEDIA_UPLOAD_DIR, PROJECT_DIR
 from backend.auth import get_current_user, is_auth_enabled
@@ -51,6 +53,10 @@ from backend.documind.vector_store import (
     remove_document,
     search as vector_search,
     total_chunks,
+    activate_collection,
+    active_collection_name,
+    create_shadow_collection,
+    use_collection,
 )
 from backend.repositories import CATEGORY_DESCRIPTIONS, DOCUMENT_CATEGORIES, normalize_category
 from backend.services.detector import (
@@ -134,6 +140,7 @@ class SemanticSearchRequest(BaseModel):
     mode: Literal["semantic", "keyword"] = "semantic"
     repository_id: str | None = None
     category: str | None = None
+    source_type: Literal["authoritative_safety", "inspection_report", "generated_analysis", "general_document"] | None = None
 
 class RAGAskRequest(BaseModel):
     query: str = Field(..., min_length=1, max_length=2000)
@@ -149,6 +156,11 @@ class RepositoryCreateRequest(BaseModel):
 
 class RebuildIndexRequest(BaseModel):
     confirmed: bool
+
+
+class RollbackIndexRequest(BaseModel):
+    confirmed: bool
+    collection_name: str = Field(..., min_length=1, max_length=64)
 
 
 @app.on_event("startup")
@@ -333,6 +345,8 @@ async def analyze_media(request: Request, file: UploadFile = File(...)):
             "violation_details": [],
             "message": "Safety-rule evaluation failed. The saved model inference remains available.",
         }
+    if inference.get("video_summary"):
+        safety_assessment["video_summary"] = inference["video_summary"]
     record = create_analysis(
         {
             "analysis_id": analysis_id,
@@ -451,6 +465,8 @@ async def analyze_with_policy(
             "violation_details": [],
             "message": "Safety-rule evaluation failed. The saved model inference remains available.",
         }
+    if inference.get("video_summary"):
+        safety_assessment["video_summary"] = inference["video_summary"]
 
     record = create_analysis(
         {
@@ -490,6 +506,7 @@ async def analyze_with_policy(
             "message": safety_assessment.get("message"),
             "person_assessments": safety_assessment.get("person_assessments", []),
             "violation_details": safety_assessment.get("violation_details", []),
+            "video_summary": safety_assessment.get("video_summary"),
         },
         "visual_summary": build_visual_summary(question_text, detections, safety_assessment),
         "evidence_interpretation_rules": [
@@ -808,6 +825,23 @@ def annotated_result(analysis_id: str, request: Request, download: bool = False)
     )
 
 
+@app.get("/api/results/{analysis_id}/original")
+def original_analysis_media(analysis_id: str, request: Request):
+    record = require_owned_analysis(analysis_id, request.state.user)
+    stored_name = str(record.get("stored_filename") or "")
+    if not stored_name or Path(stored_name).name != stored_name:
+        raise HTTPException(status_code=404, detail="Original media is unavailable.")
+    media_path = MEDIA_UPLOAD_DIR / stored_name
+    if not media_path.is_file():
+        raise HTTPException(status_code=404, detail="Original media is unavailable.")
+    media_type, _encoding = mimetypes.guess_type(stored_name)
+    return FileResponse(
+        media_path,
+        media_type=media_type or "application/octet-stream",
+        filename=record.get("original_filename") or stored_name,
+    )
+
+
 @app.api_route("/api/analyses/{analysis_id}/report.pdf", methods=["GET", "HEAD"])
 @app.api_route("/api/results/{analysis_id}/report.pdf", methods=["GET", "HEAD"])
 async def analysis_report_pdf(analysis_id: str, request: Request):
@@ -989,18 +1023,16 @@ def safety_assistant_page():
 
 
 @app.get("/analysis/{analysis_id}", include_in_schema=False)
-def analysis_detail_page(analysis_id: str, request: Request):
-    user = get_current_user(request)
-    require_owned_analysis(analysis_id, user)
+def analysis_detail_page(analysis_id: str):
+    # This route serves only a static UI shell. Analysis content is fetched by
+    # the page through authenticated, owner-scoped /api/results endpoints.
     return FileResponse(FRONTEND_DIR / "analysis-detail.html")
 
 
 @app.get("/analysis-detail", include_in_schema=False)
-def analysis_detail_query_page(request: Request, id: str | None = None):
-    user = get_current_user(request)
-    if not id:
-        raise HTTPException(status_code=404, detail="Analysis record not found.")
-    require_owned_analysis(id, user)
+def analysis_detail_query_page(id: str | None = None):
+    # Browser navigation cannot attach Firebase Bearer tokens; the protected
+    # data request in initAnalysisDetailPage remains the authorization boundary.
     return FileResponse(FRONTEND_DIR / "analysis-detail.html")
 
 
@@ -1010,15 +1042,21 @@ def keyword_search(
     request: Request,
     repository_id: str | None = None,
     category: str | None = None,
+    source_type: str | None = None,
 ):
     query = q.strip()
     if not query:
         raise HTTPException(status_code=400, detail="Search query cannot be empty.")
+    search_filters = {
+        "owner_uid": user_owner_scope(request.state.user),
+        "repository_id": repository_id,
+        "category": category,
+    }
+    if source_type:
+        search_filters["source_type"] = source_type
     results = keyword_search_documents(
         query,
-        owner_uid=user_owner_scope(request.state.user),
-        repository_id=repository_id,
-        category=category,
+        **search_filters,
     )
     return {"query": query, "total_results": len(results), "results": results}
 
@@ -1258,8 +1296,9 @@ def index_document(
     return index_extracted_document(
         stored_name,
         extracted,
-        owner_uid=request.state.user["uid"],
+        owner_uid=rec.get("owner_uid") or request.state.user["uid"],
         reindex=reindex,
+        persist_status=not getattr(request.state, "defer_index_status", False),
     )
 
 
@@ -1298,23 +1337,93 @@ def rebuild_knowledge_index(body: RebuildIndexRequest, request: Request):
     ensure_vector_store_ready()
     results = {"indexed": [], "failed": []}
     owner_uid = user_owner_scope(request.state.user)
-    for record in list_document_records(owner_uid=owner_uid):
-        stored_name = record["stored_name"]
+    records = list_document_records(owner_uid=owner_uid)
+    previous_collection = active_collection_name()
+    shadow_name, shadow = create_shadow_collection()
+    try:
+        previous_defer = getattr(request.state, "defer_index_status", False)
+        request.state.defer_index_status = True
         try:
-            response = index_document(stored_name, request, reindex=True)
-            results["indexed"].append({
-                "stored_name": stored_name,
-                "chunk_count": response["chunk_count"],
-            })
-        except HTTPException as error:
-            results["failed"].append({"stored_name": stored_name, "error": error.detail})
-        except Exception as error:
-            results["failed"].append({"stored_name": stored_name, "error": str(error)})
+            with use_collection(shadow):
+                for record in records:
+                    stored_name = record["stored_name"]
+                    try:
+                        response = index_document(stored_name, request, reindex=True)
+                        results["indexed"].append({
+                            "stored_name": stored_name,
+                            "chunk_count": response["chunk_count"],
+                            "embedding_model": response.get("embedding_model"),
+                            "indexed_at": response.get("indexed_at"),
+                        })
+                    except HTTPException as error:
+                        results["failed"].append({"stored_name": stored_name, "error": error.detail})
+                    except Exception as error:
+                        results["failed"].append({"stored_name": stored_name, "error": str(error)})
+
+                expected_ids = {Path(record["stored_name"]).stem for record in records}
+                indexed_ids_in_shadow = indexed_doc_ids(owner_uid=owner_uid)
+                missing_ids = sorted(expected_ids - indexed_ids_in_shadow)
+                if missing_ids and not results["failed"]:
+                    results["failed"].append({
+                        "stored_name": None,
+                        "error": f"Shadow index validation failed for {len(missing_ids)} document(s).",
+                    })
+                shadow_chunk_count = total_chunks(owner_uid=owner_uid)
+        finally:
+            request.state.defer_index_status = previous_defer
+
+        promoted = not results["failed"] and len(indexed_ids_in_shadow) == len(expected_ids)
+        if promoted:
+            previous_collection = activate_collection(shadow_name)
+            # Promotion is the point of no return for this request: once the
+            # active pointer has switched, a later SQLite status-write error
+            # must not report that the old collection is still active.
+            promoted = True
+            record_by_name = {record["stored_name"]: record for record in records}
+            for item in results["indexed"]:
+                record = record_by_name[item["stored_name"]]
+                try:
+                    update_document_index_state(
+                        item["stored_name"],
+                        indexed=True,
+                        indexing_status="indexed",
+                        chunk_count=item["chunk_count"],
+                        embedding_model=item.get("embedding_model"),
+                        indexed_at=item.get("indexed_at"),
+                        owner_uid=record.get("owner_uid"),
+                    )
+                except Exception as error:
+                    results.setdefault("status_update_warnings", []).append({
+                        "stored_name": item["stored_name"],
+                        "error": str(error),
+                    })
+    except Exception as error:
+        results["failed"].append({"stored_name": None, "error": f"Shadow index build failed: {error}"})
+        promoted = False
     return {
         "indexed_count": len(results["indexed"]),
         "failed_count": len(results["failed"]),
+        "promoted": promoted,
+        "active_collection": shadow_name if promoted else previous_collection,
+        "rollback_collection": previous_collection if promoted else None,
+        "shadow_chunk_count": shadow_chunk_count if "shadow_chunk_count" in locals() else 0,
         **results,
     }
+
+
+@app.post("/api/knowledge/rollback")
+def rollback_knowledge_index(body: RollbackIndexRequest, request: Request):
+    if request.state.user.get("role") != "admin":
+        raise HTTPException(status_code=403, detail="Administrator permission is required to roll back the index.")
+    if not body.confirmed:
+        raise HTTPException(status_code=400, detail="Index rollback requires explicit confirmation.")
+    if not re.fullmatch(r"documind_chunks(?:_rebuild_[a-f0-9]{12})?", body.collection_name):
+        raise HTTPException(status_code=400, detail="Invalid index collection name.")
+    try:
+        previous = activate_collection(body.collection_name)
+    except Exception as error:
+        raise HTTPException(status_code=404, detail="The requested rollback collection is unavailable.") from error
+    return {"message": "The requested ChromaDB collection is now active.", "active_collection": body.collection_name, "previous_collection": previous}
 
 
 @app.get("/api/documents/{stored_name}/chunks")
@@ -1369,11 +1478,16 @@ def semantic_search(body: SemanticSearchRequest, request: Request):
         raise HTTPException(status_code=400, detail="Query cannot be empty.")
     owner_uid = user_owner_scope(request.state.user)
     if body.mode == "keyword":
+        keyword_filters = {
+            "owner_uid": owner_uid,
+            "repository_id": body.repository_id,
+            "category": body.category,
+        }
+        if body.source_type:
+            keyword_filters["source_type"] = body.source_type
         matches = keyword_search_documents(
             query_text,
-            owner_uid=owner_uid,
-            repository_id=body.repository_id,
-            category=body.category,
+            **keyword_filters,
         )
         results = matches[:body.top_k]
         return {
@@ -1392,13 +1506,18 @@ def semantic_search(body: SemanticSearchRequest, request: Request):
     except Exception as error:
         raise HTTPException(status_code=500, detail=f"Failed to generate query embedding: {error}") from error
     try:
+        semantic_filters = {
+            "top_k": body.top_k,
+            "owner_uid": owner_uid,
+            "repository_id": body.repository_id,
+            "category": body.category,
+            "query_text": query_text,
+        }
+        if body.source_type:
+            semantic_filters["source_type"] = body.source_type
         hits = vector_search(
             query_vector,
-            top_k=body.top_k,
-            owner_uid=owner_uid,
-            repository_id=body.repository_id,
-            category=body.category,
-            query_text=query_text,
+            **semantic_filters,
         )
     except Exception as error:
         raise HTTPException(status_code=500, detail=f"Vector search failed: {error}") from error
@@ -1430,6 +1549,9 @@ def semantic_search(body: SemanticSearchRequest, request: Request):
             "repository_id": hit.get("repository_id") or "",
             "repository": hit.get("repository") or "",
             "category": hit.get("category") or "",
+            "document_type": hit.get("document_type") or hit.get("category") or "",
+            "source_type": hit.get("source_type") or "general_document",
+            "file_type": hit.get("file_type") or "",
             "section_heading": hit.get("section_heading") or "",
             "similarity": hit.get("similarity", 0),
             "distance": hit.get("distance", 1),

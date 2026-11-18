@@ -11,6 +11,23 @@ from backend.rag.workflow import (
 import pytest
 
 
+def test_retrieval_selects_requested_document_source_type():
+    captured = {}
+
+    def search(_embedding, **kwargs):
+        captured.update(kwargs)
+        return []
+
+    _retrieve({"query": "What does the safety policy require?", "owner_uid": "user"}, lambda _: [0.1], search)
+    assert captured["source_type"] == "authoritative_safety"
+
+    _retrieve({"query": "Show the inspection report findings", "owner_uid": "user"}, lambda _: [0.1], search)
+    assert captured["source_type"] == "inspection_report"
+
+    _retrieve({"query": "Summarize my analysis PDF", "owner_uid": "user"}, lambda _: [0.1], search)
+    assert captured["source_type"] == "generated_analysis"
+
+
 def test_visual_inspection_keeps_absent_items_uncertain():
     result = _inspect(
         {"image_path": "image.jpg", "media_type": "image"},

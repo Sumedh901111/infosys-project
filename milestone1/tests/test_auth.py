@@ -165,6 +165,16 @@ def test_login_route_and_query_destination(api_client):
     assert "window.location.href = getSafeRedirect()" in response.text
 
 
+def test_analysis_detail_html_shell_is_navigable_but_analysis_data_stays_protected(api_client):
+    _api, client = api_client
+    page = client.get("/analysis-detail?id=private-analysis")
+    assert page.status_code == 200
+    assert 'data-page="analysis-detail"' in page.text
+
+    protected_data = client.get("/api/results/private-analysis")
+    assert protected_data.status_code == 401
+
+
 @pytest.mark.parametrize(
     ("search", "expected"),
     [
@@ -318,6 +328,7 @@ def test_second_user_cannot_access_admin_analysis_or_document_routes(monkeypatch
     paths = [
         ("GET", "/api/results/admin-analysis"),
         ("GET", "/api/results/admin-analysis/annotated"),
+        ("GET", "/api/results/admin-analysis/original"),
         ("GET", "/api/results/admin-analysis/report.pdf"),
         ("GET", "/api/documents/admin-document.txt/text"),
         ("GET", "/api/documents/admin-document.txt/chunks"),
@@ -326,6 +337,32 @@ def test_second_user_cannot_access_admin_analysis_or_document_routes(monkeypatch
     for method, path in paths:
         response = client.request(method, path, headers=headers)
         assert response.status_code == 403, (path, response.text)
+
+
+def test_original_media_route_streams_only_the_owned_saved_file(monkeypatch, tmp_path, api_client):
+    api, client = api_client
+    media_dir = tmp_path / "media"
+    media_dir.mkdir()
+    (media_dir / "stored-image.jpg").write_bytes(b"image-bytes")
+    monkeypatch.setattr(api, "MEDIA_UPLOAD_DIR", media_dir)
+    monkeypatch.setattr(api, "get_analysis", lambda _analysis_id: {
+        "analysis_id": "owned-analysis",
+        "owner_uid": "worker-uid",
+        "stored_filename": "stored-image.jpg",
+        "original_filename": "worksite.jpg",
+    })
+    monkeypatch.setattr(auth, "_firebase_app", object())
+    monkeypatch.setattr(auth, "_admin_uid", "admin-uid")
+    monkeypatch.setattr(auth, "_init_firebase", lambda: None)
+    monkeypatch.setattr(auth, "verify_id_token", lambda _token: {"uid": "worker-uid"})
+
+    response = client.get(
+        "/api/results/owned-analysis/original",
+        headers={"Authorization": "Bearer worker-token"},
+    )
+    assert response.status_code == 200
+    assert response.content == b"image-bytes"
+    assert 'filename="worksite.jpg"' in response.headers["content-disposition"]
 
 
 def test_semantic_search_preserves_full_chunks_and_ranks_all_formats(monkeypatch, api_client):

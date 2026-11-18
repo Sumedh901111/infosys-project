@@ -428,45 +428,30 @@ async function downloadPdfReport(analysisId, triggerButton, errorElementId) {
     }
 }
 
-async function viewPdfReport(analysisId, triggerButton, errorElementId) {
-    if (!analysisId || !triggerButton) return;
-    const errorEl = errorElementId ? document.getElementById(errorElementId) : null;
-    if (errorEl) setNotice(errorEl, "");
-
-    // Open synchronously from the click handler so the browser allows the tab.
-    const reportTab = window.open("about:blank", "_blank");
-    if (!reportTab) {
-        if (errorEl) setNotice(errorEl, "Allow pop-ups to view this report.", true);
-        return;
-    }
-    reportTab.opener = null;
-
+async function downloadOriginalAnalysisMedia(analysisId, filename, triggerButton) {
+    const notice = document.getElementById("resultsNotice");
+    setNotice(notice, "");
     const originalText = triggerButton.textContent;
     triggerButton.disabled = true;
-    triggerButton.textContent = "Loading report…";
+    triggerButton.textContent = "Downloading…";
     let objectUrl = null;
     try {
-        const endpoint = `/api/analyses/${encodeURIComponent(analysisId)}/report.pdf`;
-        const response = await VigilantAuth.authorizedFetch(endpoint);
-        if (!response.ok) {
-            const error = await responseError(response);
-            if (response.status === 401) error.message = "Your sign-in expired. Sign in again, then retry viewing the report.";
-            throw error;
-        }
+        const response = await VigilantAuth.authorizedFetch(
+            `/api/results/${encodeURIComponent(analysisId)}/original`,
+        );
+        if (!response.ok) throw await responseError(response);
         objectUrl = URL.createObjectURL(await response.blob());
-        reportTab.location.replace(objectUrl);
-
-        // Keep the Blob URL alive for the PDF viewer, then revoke it when its tab closes.
-        const cleanup = window.setInterval(() => {
-            if (reportTab.closed) {
-                window.clearInterval(cleanup);
-                URL.revokeObjectURL(objectUrl);
-            }
-        }, 1000);
+        const link = document.createElement("a");
+        link.href = objectUrl;
+        link.download = filename || "original-media";
+        link.hidden = true;
+        document.body.appendChild(link);
+        link.click();
+        link.remove();
+        window.setTimeout(() => URL.revokeObjectURL(objectUrl), 1000);
     } catch (error) {
         if (objectUrl) URL.revokeObjectURL(objectUrl);
-        if (!reportTab.closed) reportTab.close();
-        if (errorEl) setNotice(errorEl, `Could not open PDF report: ${error.message}`, true);
+        setNotice(notice, `Could not download original media: ${error.message}`, true);
     } finally {
         triggerButton.disabled = false;
         triggerButton.textContent = originalText;
@@ -1098,12 +1083,16 @@ async function initResultsPage() {
                 row.append(reportCell);
 
                 const linkCell = makeElement("td");
-                const viewButton = makeElement("button", "text-link", "View →");
-                viewButton.type = "button";
-                viewButton.addEventListener("click", () => {
-                    viewPdfReport(record.analysis_id, viewButton, "resultsNotice");
-                });
-                linkCell.append(viewButton);
+                const viewLink = makeElement("a", "text-link", "View →");
+                viewLink.href = `/analysis-detail?id=${encodeURIComponent(record.analysis_id)}`;
+                const originalButton = makeElement("button", "button button-muted button-small", "Download original");
+                originalButton.type = "button";
+                originalButton.addEventListener("click", () => downloadOriginalAnalysisMedia(
+                    record.analysis_id,
+                    record.original_filename,
+                    originalButton,
+                ));
+                linkCell.append(viewLink, originalButton);
                 row.append(linkCell);
                 return row;
             }));
@@ -1184,6 +1173,17 @@ async function initAnalysisDetailPage() {
         }
 
         const detections = Array.isArray(record.detections) ? record.detections : [];
+        const detectionCounts = {};
+        detections.forEach((item) => {
+            const label = String(item.class_name || "unknown");
+            detectionCounts[label] = (detectionCounts[label] || 0) + 1;
+        });
+        const ppeSummary = Object.entries(detectionCounts)
+            .filter(([label]) => !["person", "none"].includes(label.toLowerCase()))
+            .map(([label, count]) => `${label}: ${count}`)
+            .join(", ") || "No PPE classes detected";
+        document.getElementById("detailDetectionSummary").textContent =
+            `${detections.length} total object detections · PPE: ${ppeSummary}`;
         const detectionList = document.getElementById("detailDetections");
         const detectionEmpty = document.getElementById("detailDetectionEmpty");
         const failure = document.getElementById("detailFailure");
@@ -1264,6 +1264,20 @@ async function initAnalysisDetailPage() {
         }
 
         const assessment = record.safety_assessment;
+        const videoSummary = assessment?.video_summary;
+        const videoSummaryPanel = document.getElementById("detailVideoSummary");
+        if (record.media_type === "video" && videoSummary && videoSummaryPanel) {
+            videoSummaryPanel.hidden = false;
+            document.getElementById("detailVideoMetrics").textContent = [
+                `${videoSummary.frames_processed ?? "Unavailable"} sampled frames processed of ${videoSummary.total_frames ?? "unavailable"} total frames`,
+                `${videoSummary.total_object_detections ?? record.detections?.length ?? 0} object detections`,
+                `${videoSummary.person_detections ?? "Unavailable"} person detections`,
+                `${videoSummary.ppe_detections ?? "Unavailable"} PPE detections`,
+                `${videoSummary.explicit_missing_ppe_detections ?? "Unavailable"} explicit model-indicated exceptions`,
+            ].join(" · ");
+            document.getElementById("detailVideoTracking").textContent =
+                `Unique tracked workers: ${videoSummary.unique_worker_count ?? "unavailable"}. ${videoSummary.unique_worker_count_status || "Cross-frame tracking is not configured."}`;
+        }
         const assessmentStatus = document.getElementById("safetyAssessmentStatus");
         const assessmentSummary = document.getElementById("safetyAssessmentSummary");
         const scoringFormula = document.getElementById("safetyScoringFormula");
