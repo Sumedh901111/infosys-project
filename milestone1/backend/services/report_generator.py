@@ -2,10 +2,9 @@ from datetime import datetime, timezone
 import io
 import logging
 from pathlib import Path
+import resource
+import sys
 
-import matplotlib
-matplotlib.use("Agg")
-import matplotlib.pyplot as plt
 from PIL import Image as PILImage
 
 from reportlab.lib import colors
@@ -31,6 +30,37 @@ logger = logging.getLogger(__name__)
 PAGE_WIDTH, PAGE_HEIGHT = letter
 MARGIN = 40
 CONTENT_WIDTH = PAGE_WIDTH - 2 * MARGIN  # 612 - 80 = 532 pt
+_pyplot = None
+
+
+def _log_report_memory(stage: str) -> None:
+    try:
+        with open("/proc/self/status", encoding="ascii") as status_file:
+            for line in status_file:
+                if line.startswith("VmRSS:"):
+                    logger.info("Report process memory stage=%s metric=rss_mb value=%.1f", stage, int(line.split()[1]) / 1024)
+                    return
+    except (OSError, ValueError, IndexError):
+        pass
+    try:
+        peak = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss
+        value = peak / (1024 * 1024) if sys.platform == "darwin" else peak / 1024
+        logger.info("Report process memory stage=%s metric=peak_rss_mb value=%.1f", stage, value)
+    except (AttributeError, OSError, ValueError):
+        logger.info("Report process memory stage=%s metric=unavailable", stage)
+
+
+def _get_pyplot():
+    """Load Matplotlib only when a PDF chart is actually requested."""
+    global _pyplot
+    if _pyplot is None:
+        import matplotlib
+
+        matplotlib.use("Agg")
+        import matplotlib.pyplot as pyplot
+
+        _pyplot = pyplot
+    return _pyplot
 
 
 class NumberedCanvas(canvas.Canvas):
@@ -114,6 +144,7 @@ def _generate_class_chart(detections: list[dict]) -> io.BytesIO | None:
     labels = [k for k, _ in sorted_counts]
     values = [v for _, v in sorted_counts]
 
+    plt = _get_pyplot()
     fig, ax = plt.subplots(figsize=(4.2, 2.3), dpi=180)
     fig.patch.set_facecolor("#ffffff")
     ax.set_facecolor("#f8fafc")
@@ -165,6 +196,7 @@ def _generate_confidence_chart(detections: list[dict]) -> io.BytesIO | None:
     if not confidences:
         return None
 
+    plt = _get_pyplot()
     bins = [0.2, 0.4, 0.6, 0.8, 1.0]
     bin_labels = ["20-40%", "40-60%", "60-80%", "80-100%"]
     counts = [0] * 4
@@ -226,6 +258,7 @@ def _generate_person_score_chart(person_assessments: list[dict]) -> io.BytesIO |
     if not scored_people:
         return None
 
+    plt = _get_pyplot()
     labels = [p.get("person_id", f"Person-{i+1}") for i, p in enumerate(scored_people)]
     scores = [float(p["safety_score"]) for p in scored_people]
 
@@ -277,6 +310,7 @@ def generate_analysis_pdf(record: dict, detector_info: dict | None = None) -> by
     Uses real database records and files. Does not invent scores or detections.
     """
     analysis_id = str(record.get("analysis_id", "Unknown"))
+    _log_report_memory("before_pdf_generation")
     buffer = io.BytesIO()
     doc = SimpleDocTemplate(
         buffer,
@@ -615,6 +649,7 @@ def generate_analysis_pdf(record: dict, detector_info: dict | None = None) -> by
     # Check for person safety scores chart
     people_assessments = (safety_assessment.get("person_assessments", []) if safety_assessment else [])
     chart_score_buf = _generate_person_score_chart(people_assessments) if people_assessments else None
+    _log_report_memory("after_chart_generation")
 
     charts_row = []
     if chart_class_buf and chart_conf_buf:
@@ -1003,4 +1038,6 @@ def generate_analysis_pdf(record: dict, detector_info: dict | None = None) -> by
     ]))
 
     doc.build(story, canvasmaker=NumberedCanvas)
-    return buffer.getvalue()
+    pdf_bytes = buffer.getvalue()
+    _log_report_memory("after_pdf_generation")
+    return pdf_bytes

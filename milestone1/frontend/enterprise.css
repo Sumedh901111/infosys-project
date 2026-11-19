@@ -633,6 +633,8 @@ body[data-page="home"] .safety-kpi-icon svg, body[data-page="analytics"] .safety
 body[data-page="home"] .safety-kpi strong, body[data-page="analytics"] .safety-kpi strong { font-size: 36px; }
 body[data-page="home"] .safety-kpi small, body[data-page="analytics"] .safety-kpi small { font-size: 12px; }
 body[data-page="home"] .chart-panel, body[data-page="analytics"] .chart-panel { padding: 20px; }
+body[data-page="home"] .chart-panel, body[data-page="analytics"] .chart-panel { transition: border-color .18s ease, box-shadow .18s ease, transform .18s ease; }
+body[data-page="home"] .chart-panel:hover, body[data-page="analytics"] .chart-panel:hover { transform: translateY(-2px); border-color: #b9cde1 !important; box-shadow: 0 7px 18px rgba(27,47,70,.09) !important; }
 body[data-page="home"] .panel-heading h2, body[data-page="analytics"] .panel-heading h2 { font-size: 20px; }
 body[data-page="home"] .chart-context, body[data-page="analytics"] .chart-context { font-size: 14px; }
 body[data-page="home"] .chart-canvas-wrap, body[data-page="analytics"] .chart-canvas-wrap { height: 250px; }

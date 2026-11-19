@@ -2,11 +2,11 @@ import importlib.util
 import logging
 import os
 import re
+import resource
+import sys
 import threading
 from pathlib import Path
 from uuid import uuid4
-
-import cv2
 
 from backend.config import ANNOTATED_DIR, PROJECT_DIR
 
@@ -35,11 +35,23 @@ PPE_NAME_MARKERS = {
 AUXILIARY_CLASS_MARKERS = {"none", "person"}
 
 logger = logging.getLogger(__name__)
+
+
+class _LazyOpenCV:
+    """Preserve the detector's cv2 module interface without importing it at startup."""
+    def __getattr__(self, name):
+        import cv2
+
+        return getattr(cv2, name)
+
+
+cv2 = _LazyOpenCV()
 _model = None
 _model_key = None
 _model_classes = ()
 _selected_class_ids = ()
 _last_load_error = None
+_model_loading = False
 _load_lock = threading.Lock()
 _inference_lock = threading.Lock()
 
@@ -66,16 +78,53 @@ def _configured_path() -> Path:
 
     try:
         resolved_path = model_path.resolve(strict=True)
-    except OSError as error:
+    except (OSError, RuntimeError) as error:
         raise DetectorError(
-            f"PPE checkpoint was not found at '{model_path}'. Set PPE_MODEL_PATH to a readable local .pt file."
+            "The configured PPE checkpoint is missing. Check that PPE_MODEL_PATH points "
+            "to the deployed local .pt checkpoint."
         ) from error
 
     if not resolved_path.is_file() or not os.access(resolved_path, os.R_OK):
         raise DetectorError(
-            f"PPE checkpoint is not a readable file: '{resolved_path}'."
+            "The configured PPE checkpoint is not a readable regular file."
         )
     return resolved_path
+
+
+def _process_memory_mb() -> tuple[str, float | None]:
+    """Return current RSS where available, otherwise the process peak RSS."""
+    try:
+        with open("/proc/self/status", encoding="ascii") as status_file:
+            for line in status_file:
+                if line.startswith("VmRSS:"):
+                    return "rss", int(line.split()[1]) / 1024
+    except (OSError, ValueError, IndexError):
+        pass
+
+    try:
+        peak_rss = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss
+        # macOS reports bytes; Linux and other Unix platforms report KiB.
+        return "peak_rss", peak_rss / (1024 * 1024) if sys.platform == "darwin" else peak_rss / 1024
+    except (AttributeError, OSError, ValueError):
+        return "unavailable", None
+
+
+def _log_process_memory(stage: str) -> None:
+    metric, value = _process_memory_mb()
+    if value is None:
+        logger.info("PPE process memory stage=%s metric=unavailable", stage)
+    else:
+        logger.info("PPE process memory stage=%s metric=%s_mb value=%.1f", stage, metric, value)
+
+
+def _release_predictor_request_state(model) -> None:
+    """Drop Ultralytics' references to the last request without touching weights."""
+    predictor = getattr(model, "predictor", None)
+    if predictor is None:
+        return
+    for attribute, empty_value in (("results", []), ("batch", None), ("dataset", None), ("_sources", {})):
+        if hasattr(predictor, attribute):
+            setattr(predictor, attribute, empty_value)
 
 
 def _path_key(path: Path) -> tuple[str, int, str]:
@@ -134,7 +183,7 @@ def _select_ppe_classes(names: dict[int, str]) -> tuple[int, ...]:
 
 
 def _load_model():
-    global _model, _model_key, _model_classes, _selected_class_ids, _last_load_error
+    global _model, _model_key, _model_classes, _selected_class_ids, _last_load_error, _model_loading
 
     path = _configured_path()
     key = _path_key(path)
@@ -143,15 +192,39 @@ def _load_model():
             "PPE detection is unavailable: Ultralytics is not installed in this Python environment."
         )
 
-    if _model is not None and _model_key == key:
-        return _model
+    if _model is not None:
+        if _model_key == key:
+            return _model
+        raise DetectorError(
+            "The PPE model configuration changed after initialization. Restart the service "
+            "to load the new checkpoint without creating multiple model copies."
+        )
+
+    if _last_load_error and _last_load_error[0] == key:
+        raise DetectorError(_last_load_error[1])
 
     with _load_lock:
-        if _model is not None and _model_key == key:
-            return _model
+        if _model is not None:
+            if _model_key == key:
+                return _model
+            raise DetectorError(
+                "The PPE model configuration changed after initialization. Restart the service "
+                "to load the new checkpoint without creating multiple model copies."
+            )
+        if _last_load_error and _last_load_error[0] == key:
+            raise DetectorError(_last_load_error[1])
+        _model_loading = True
+        _log_process_memory("before_model_initialization")
         try:
             from ultralytics import YOLO
 
+            import torch
+            import ultralytics
+
+            logger.info(
+                "PPE runtime versions torch=%s ultralytics=%s checkpoint_size_mb=%.2f",
+                torch.__version__, ultralytics.__version__, path.stat().st_size / (1024 * 1024),
+            )
             logger.warning(
                 "Loading a local YOLO checkpoint. Only load .pt files from sources you trust."
             )
@@ -160,6 +233,8 @@ def _load_model():
             selected_class_ids = _select_ppe_classes(names)
         except DetectorError as error:
             _last_load_error = (key, str(error))
+            _model_loading = False
+            _log_process_memory("model_initialization_failed")
             raise
         except Exception as error:
             logger.exception("Failed to load the configured local PPE checkpoint")
@@ -168,6 +243,8 @@ def _load_model():
                 "a trusted, compatible Ultralytics .pt model and that its class labels are correct."
             )
             _last_load_error = (key, str(safe_error))
+            _model_loading = False
+            _log_process_memory("model_initialization_failed")
             raise safe_error from error
 
         _model = model
@@ -175,6 +252,8 @@ def _load_model():
         _model_classes = tuple(names[class_id] for class_id in selected_class_ids)
         _selected_class_ids = selected_class_ids
         _last_load_error = None
+        _model_loading = False
+        _log_process_memory("after_model_initialization")
         return _model
 
 
@@ -215,28 +294,45 @@ RETRAINING_REQUIREMENTS = {
 
 
 def detector_status() -> dict:
+    """Report detector state without triggering a heavyweight model load."""
     try:
-        _configured_path()
-    except DetectorError as error:
-        return {"available": False, "configured": False, "message": str(error)}
-
-    try:
-        _load_model()
+        path = _configured_path()
+        key = _path_key(path)
     except DetectorError as error:
         return {
             "available": False,
-            "configured": True,
+            "configured": False,
+            "state": "unavailable",
             "message": str(error),
         }
 
+    if _model is not None and _model_key == key:
+        return {
+            "available": True,
+            "configured": True,
+            "state": "ready",
+            "classes": list(_model_classes),
+            "class_categories": MODEL_PPE_CATEGORIES,
+            "unsupported_classes": UNSUPPORTED_PPE_CATEGORIES,
+            "retraining_requirements": RETRAINING_REQUIREMENTS,
+            "message": "A local PPE model is loaded and ready for inference.",
+        }
+    if _model_loading:
+        return {"available": False, "configured": True, "state": "loading", "message": "The PPE model is initializing."}
+    if _last_load_error and _last_load_error[0] == key:
+        return {"available": False, "configured": True, "state": "error", "message": _last_load_error[1]}
+    if _model is not None and _model_key != key:
+        return {
+            "available": False,
+            "configured": True,
+            "state": "error",
+            "message": "The PPE model configuration changed. Restart the service to load the configured checkpoint.",
+        }
     return {
-        "available": True,
+        "available": False,
         "configured": True,
-        "classes": list(_model_classes),
-        "class_categories": MODEL_PPE_CATEGORIES,
-        "unsupported_classes": UNSUPPORTED_PPE_CATEGORIES,
-        "retraining_requirements": RETRAINING_REQUIREMENTS,
-        "message": "A local PPE model is loaded and ready for inference.",
+        "state": "unavailable",
+        "message": "The PPE checkpoint is configured but has not been initialized. It will load when an analysis starts.",
     }
 
 
@@ -258,12 +354,16 @@ def get_detection_capabilities() -> dict:
 
 
 def run_ppe_inference(media_path: Path, media_type: str) -> dict:
-    model = _load_model()
     if media_type not in {"image", "video"}:
         raise DetectorError("Unsupported media type for PPE inference.")
 
+    model = _load_model()
+
+    # OpenCV is only needed once an upload is actually being analyzed. Keeping it
+    # out of API startup avoids paying its native-library RSS for health checks.
     try:
         with _inference_lock:
+            _log_process_memory("before_inference")
             conf_threshold = float(os.getenv("DETECTOR_CONF_THRESHOLD", "0.25"))
             frame_interval = max(1, int(os.getenv("VIDEO_FRAME_INTERVAL", "5")))
             total_frames = 0
@@ -286,6 +386,7 @@ def run_ppe_inference(media_path: Path, media_type: str) -> dict:
                 # inference as well as annotation work.
                 predict_options["vid_stride"] = frame_interval
             results = model.predict(**predict_options)
+            _log_process_memory("after_preprocess_inference_nms")
             detections = []
             raw_model_detections = []
             annotation_result = None
@@ -330,12 +431,19 @@ def run_ppe_inference(media_path: Path, media_type: str) -> dict:
                     # Save exactly one frame for each sampled input frame, even
                     # when it contains zero detections.
                     annotated_frames.append(result.plot())
+            _log_process_memory("after_detection_parsing")
     except Exception as error:
+        _release_predictor_request_state(model)
+        import gc
+        gc.collect()
         logger.exception("PPE inference failed for a validated upload")
+        _log_process_memory("inference_failed")
         raise DetectorError(
             "PPE inference failed for this file. Verify that its media format and the "
             "configured model are compatible."
         ) from error
+
+    _log_process_memory("after_inference")
 
     final_detection_summary = [
         {
@@ -364,6 +472,7 @@ def run_ppe_inference(media_path: Path, media_type: str) -> dict:
 
     annotated_filename = None
     try:
+        _log_process_memory("before_annotation")
         ANNOTATED_DIR.mkdir(parents=True, exist_ok=True)
         if media_type == "image" and annotation_result is not None:
             # Single annotated JPEG for image
@@ -407,11 +516,24 @@ def run_ppe_inference(media_path: Path, media_type: str) -> dict:
                 logger.warning("Annotated video file was not created.")
                 annotated_filename = None
         # If no annotated output could be created, keep filename as None
+        _log_process_memory("after_annotation")
     except Exception:
         logger.exception("Could not generate annotated output")
         if annotated_filename:
             (ANNOTATED_DIR / annotated_filename).unlink(missing_ok=True)
             annotated_filename = None
+
+    # Ultralytics results retain CPU tensors and plotted frames. Drop those
+    # request-local references once the durable detection summary is built.
+    _release_predictor_request_state(model)
+    del results, annotated_frames, annotation_result
+    try:
+        del result, boxes, box, frame_img
+    except UnboundLocalError:
+        pass
+    import gc
+    gc.collect()
+    _log_process_memory("after_inference_cleanup")
 
     video_summary = None
     if media_type == "video":

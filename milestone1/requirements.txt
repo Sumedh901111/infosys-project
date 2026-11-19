@@ -3,9 +3,9 @@ fastapi
 uvicorn[standard]
 python-multipart
 ultralytics
-opencv-python
+opencv-python==4.10.0.84
 pillow
-numpy>=1.26.4,<2
+numpy==1.26.4
 protobuf>=6.33.5,<8
 requests>=2.32.5,<3
 matplotlib
@@ -13,7 +13,7 @@ reportlab
 pymupdf
 python-docx
 sentence-transformers
-chromadb>=0.5.3,<0.6
+chromadb==0.5.23
 groq
 tiktoken>=0.8,<1
 python-dotenv

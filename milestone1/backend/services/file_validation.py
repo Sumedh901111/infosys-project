@@ -1,7 +1,6 @@
 from pathlib import Path
 from uuid import uuid4
 
-import cv2
 from fastapi import HTTPException, UploadFile
 from PIL import Image
 
@@ -71,6 +70,8 @@ async def save_validated_upload(file: UploadFile) -> dict:
                 )
             media_type = "image"
         else:
+            import cv2
+
             capture = cv2.VideoCapture(str(temp_path))
             try:
                 opened = capture.isOpened()

@@ -346,20 +346,24 @@ async function refreshSystemStatus() {
     try {
         const data = await requestJson("/api/health");
         const available = Boolean(data.detection?.available);
-        const label = available ? "PPE model ready" : "PPE detection unavailable";
+        const state = data.detection?.state || (available ? "ready" : "unavailable");
+        const label = state === "ready" ? "PPE model ready"
+            : state === "loading" ? "PPE model loading"
+                : state === "error" ? "PPE model error"
+                    : data.detection?.configured ? "Model loads on analysis" : "PPE detection unavailable";
         if (statusPill) {
             statusPill.textContent = label;
-            statusPill.dataset.state = available ? "available" : "unavailable";
+            statusPill.dataset.state = available ? "available" : state;
         }
-        if (railStatus) railStatus.textContent = available ? "Model ready" : "Model unavailable";
+        if (railStatus) railStatus.textContent = available ? "Model ready" : state === "loading" ? "Model loading" : state === "error" ? "Model error" : data.detection?.configured ? "Model loads on analysis" : "Model unavailable";
 
         const homeModelState = document.getElementById("homeModelState");
-        if (homeModelState) homeModelState.textContent = available ? "Ready" : "Unavailable";
+        if (homeModelState) homeModelState.textContent = available ? "Ready" : state === "loading" ? "Loading" : state === "error" ? "Error" : data.detection?.configured ? "Loads on analysis" : "Unavailable";
 
         const analysisAvailability = document.getElementById("analysisAvailability");
         const analysisExplanation = document.getElementById("analysisExplanation");
         if (analysisAvailability) {
-            analysisAvailability.textContent = available ? "Model available" : "Detection unavailable";
+            analysisAvailability.textContent = available ? "Model available" : state === "loading" ? "Model loading" : state === "error" ? "Model error" : data.detection?.configured ? "Model will load for analysis" : "Detection unavailable";
         }
         if (analysisExplanation) {
             analysisExplanation.textContent = data.detection?.message || "No model status is available.";
@@ -369,7 +373,7 @@ async function refreshSystemStatus() {
         const inferenceTag = document.getElementById("inferenceTag");
         if (inferenceStatus) inferenceStatus.textContent = data.detection?.message || "Model status unavailable.";
         if (inferenceTag) {
-            inferenceTag.textContent = available ? "Ready" : "Unavailable";
+            inferenceTag.textContent = available ? "Ready" : state === "loading" ? "Loading" : state === "error" ? "Error" : data.detection?.configured ? "Loads on analysis" : "Unavailable";
             inferenceTag.className = `state-tag ${available ? "state-available" : "state-unavailable"}`;
         }
     } catch (error) {
@@ -735,13 +739,18 @@ const dashboardChartInstances = new Map();
 
 function renderDashboardCharts(analytics) {
     const chartNotice = document.getElementById("dashboardChartNotice");
-    const palette = ["#1f64a3", "#167c79", "#547da8", "#8a6bb0", "#c0832d"];
+    const palette = ["#2563eb", "#0f9d8a", "#f59e0b", "#8b5cf6", "#e84a72"];
+    const categoryColors = { helmet: "#2563eb", vest: "#0f9d8a", gloves: "#f59e0b", boots: "#8b5cf6", goggles: "#e84a72" };
+    const colorForCategory = (label, index) => {
+        const category = String(label || "").toLowerCase().replace(/^missing\s+/, "").replace(/^safety\s+/, "");
+        return categoryColors[category] || palette[index % palette.length];
+    };
     const chartSpecs = [
         {
             key: "Ppe",
             rows: analytics.ppe_class_distribution || [],
             type: "bar",
-            color: palette,
+            color: (analytics.ppe_class_distribution || []).map((row, index) => colorForCategory(row.label, index)),
             label: "Detections",
             context: `${analytics.ppe_detection_count || 0} PPE detections across ${analytics.completed_analyses || 0} completed analyses`,
             empty: "No saved PPE detections yet.",
@@ -750,7 +759,7 @@ function renderDashboardCharts(analytics) {
             key: "Violation",
             rows: analytics.violation_distribution || [],
             type: "bar",
-            color: "#b83e46",
+            color: (analytics.violation_distribution || []).map((row, index) => colorForCategory(row.label, index)),
             label: "Confirmed violations",
             context: analytics.assessed_analyses_count > 0
         ? `${analytics.confirmed_violation_count || 0} unique confirmed records across ${analytics.assessed_analyses_count || 0} assessments`
@@ -763,7 +772,7 @@ function renderDashboardCharts(analytics) {
             key: "History",
             rows: analytics.activity || [],
             type: "line",
-            color: "#1f64a3",
+            color: "#0f9d8a",
             label: "Completed analyses",
             context: `${analytics.completed_analyses || 0} completed analyses · dates shown where records exist`,
             empty: "No completed analyses recorded yet.",
@@ -798,18 +807,24 @@ function renderDashboardCharts(analytics) {
         empty.hidden = true;
         canvas.hidden = false;
         const isLine = spec.type === "line";
-        const color = Array.isArray(spec.color) ? spec.color : [spec.color];
+        const color = spec.key === "History" ? [spec.color] : rows.map((row, index) => colorForCategory(row.label, index));
         const dataset = {
             label: spec.label,
             data: rows.map((row) => row.count),
             backgroundColor: isLine ? "rgba(31, 100, 163, 0.12)" : color.length > 1 ? color : color[0],
             borderColor: isLine ? "#1f64a3" : color.length > 1 ? "#ffffff" : color[0],
             borderWidth: color.length > 1 ? 1 : 2,
+            borderRadius: isLine ? 0 : 6,
+            hoverBorderWidth: 2,
         };
         if (isLine) {
             dataset.fill = true;
             dataset.tension = 0.24;
-            dataset.pointRadius = 3;
+            dataset.pointRadius = 4;
+            dataset.pointHoverRadius = 6;
+            dataset.pointBackgroundColor = "#0f9d8a";
+            dataset.borderColor = "#0f9d8a";
+            dataset.backgroundColor = "rgba(15, 157, 138, 0.14)";
         }
         dashboardChartInstances.set(spec.key, new Chart(canvas, {
             type: spec.type,
@@ -988,7 +1003,7 @@ function initUploadPage() {
         const formData = new FormData();
         formData.append("file", selectedFile);
         try {
-            const data = await requestJson(endpoint, { method: "POST", body: formData });
+            const data = await requestJson(endpoint, { method: "POST", body: formData, timeoutMs: 120000 });
             if (endpoint === "/api/analyze") notifyAnalyticsUpdated();
             if (endpoint === "/api/analyze" && data.status === "failed") {
                 const workflowLink = makeElement("a", "text-link", "Open actual workflow status →");
@@ -1810,20 +1825,18 @@ async function initAnalyticsPage() {
     if (!refreshButton || !applyButton) return;
 
     const chartInstances = new Map();
-    const palette = ["#1f64a3", "#167c79", "#547da8", "#8a6bb0", "#c0832d"];
-    const categoryColors = {
-        "Helmet": "#1f64a3",
-        "Vest": "#167c79",
-        "Gloves": "#547da8",
-        "Boots": "#8a6bb0",
-        "Goggles": "#c0832d",
+    const palette = ["#2563eb", "#0f9d8a", "#f59e0b", "#8b5cf6", "#e84a72"];
+    const categoryColors = { helmet: "#2563eb", vest: "#0f9d8a", gloves: "#f59e0b", boots: "#8b5cf6", goggles: "#e84a72" };
+    const colorForCategory = (label) => {
+        const category = String(label || "").toLowerCase().replace(/^missing\s+/, "").replace(/^safety\s+/, "");
+        return categoryColors[category] || palette[0];
     };
     const statusColors = {
-        completed: "#238269",
-        failed: "#b83e46",
-        processing: "#a96812",
-        pending: "#1f64a3",
-        queued: "#77879a",
+        completed: "#0f9d8a",
+        failed: "#e84a72",
+        processing: "#f59e0b",
+        pending: "#2563eb",
+        queued: "#8b5cf6",
     };
     let requestVersion = 0;
 
@@ -1906,18 +1919,21 @@ async function initAnalyticsPage() {
         const dataset = {
             label,
             data: values,
-            backgroundColor: isDonut ? colors : colors[0],
-            borderColor: isDonut ? "#ffffff" : colors[0],
-            borderWidth: isDonut ? 2 : 1,
+            backgroundColor: colors.length > 1 ? colors : colors[0],
+            borderColor: isDonut ? "#ffffff" : colors.length > 1 ? colors : colors[0],
+            borderWidth: isDonut ? 2 : 0,
+            borderRadius: isDonut ? 0 : 6,
+            hoverBorderWidth: 2,
         };
         if (type === "line") {
             dataset.backgroundColor = "rgba(31, 100, 163, 0.12)";
-            dataset.borderColor = "#1f64a3";
+            dataset.borderColor = "#2563eb";
             dataset.borderWidth = 2;
             dataset.fill = true;
             dataset.tension = 0.24;
-            dataset.pointRadius = 3;
-            dataset.pointHoverRadius = 5;
+            dataset.pointRadius = 4;
+            dataset.pointHoverRadius = 7;
+            dataset.pointBackgroundColor = "#2563eb";
         }
         chartInstances.set(name, new Chart(canvas, { type, data: { labels, datasets: [dataset] }, options }));
     }
@@ -1995,7 +2011,7 @@ async function initAnalyticsPage() {
                 "bar",
                 chartContext(data, `${data.ppe_detection_count} PPE detections across ${completedContext}`),
                 "No matching saved PPE detections for these filters.",
-                data.ppe_class_distribution.map((item) => categoryColors[item.label] || palette[0]),
+                data.ppe_class_distribution.map((item) => colorForCategory(item.label)),
                 "Detections",
             );
             renderChart(
@@ -2007,7 +2023,7 @@ async function initAnalyticsPage() {
                 data.assessed_analyses_count > 0
                     ? "No confirmed PPE violations in saved assessments."
                     : "No saved safety assessments are available.",
-                ["#b83e46"],
+                data.violation_distribution.map((item) => colorForCategory(item.label)),
                 "Confirmed violations",
             );
             renderChart(
@@ -2017,7 +2033,7 @@ async function initAnalyticsPage() {
                 "line",
                 chartContext(data, `${completedContext}; dates shown only where saved analyses exist`),
                 "No completed analyses in this date range.",
-                ["#1f64a3"],
+                ["#2563eb"],
                 "Completed analyses",
             );
             renderChart(
@@ -2027,7 +2043,7 @@ async function initAnalyticsPage() {
                 "doughnut",
                 chartContext(data, `${data.images_analyzed} images · ${data.videos_analyzed} videos`),
                 "No completed image or video analyses for these filters.",
-                ["#1f64a3", "#167c79"],
+                ["#2563eb", "#0f9d8a"],
                 "Completed analyses",
             );
             renderChart(
@@ -2047,7 +2063,7 @@ async function initAnalyticsPage() {
                 "bar",
                 chartContext(data, `${data.confidence_sample_count} saved detection confidence scores`),
                 "No saved confidence scores for these filters.",
-                ["#167c79"],
+                ["#8b5cf6"],
                 "Detections",
             );
         } catch (error) {

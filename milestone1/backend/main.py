@@ -88,10 +88,9 @@ async def lifespan(_app):
     try:
         initialize_database()
         ensure_document_directories()
-        ensure_vector_store_ready()
-        logger.info("Document intelligence vector store initialised.")
+        logger.info("Document intelligence storage is ready; vector index will open on first document request.")
     except Exception:
-        logger.exception("Document intelligence vector store initialisation failed.")
+        logger.exception("Document intelligence storage initialization failed.")
     yield
 
 

@@ -15,6 +15,7 @@ from backend.services.detector import (
     RETRAINING_REQUIREMENTS,
     get_detection_capabilities,
     detector_status,
+    _load_model,
 )
 from backend.services.safety_rules import evaluate_safety
 from backend.services.visual_summary import build_visual_summary
@@ -22,6 +23,8 @@ from backend.rag.workflow import build_safety_workflow
 
 
 def test_model_detection_capabilities():
+    # Trigger model loading explicitly; status and health reads remain lightweight.
+    _load_model()
     caps = get_detection_capabilities()
     assert "supported_classes" in caps
     assert "unsupported_classes" in caps

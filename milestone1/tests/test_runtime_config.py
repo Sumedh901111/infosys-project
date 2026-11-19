@@ -60,6 +60,23 @@ def test_live_health_check_does_not_initialize_detection_model(monkeypatch):
     }
 
 
+def test_api_import_defers_heavy_ai_and_chart_dependencies():
+    script = (
+        "import json, sys; import backend.main; "
+        "print(json.dumps({name: name in sys.modules for name in ("
+        "'torch','ultralytics','cv2','chromadb','sentence_transformers','matplotlib')}))"
+    )
+    result = subprocess.run(
+        [sys.executable, "-c", script],
+        cwd=PROJECT_DIR,
+        check=True,
+        capture_output=True,
+        text=True,
+    )
+    loaded = json.loads(result.stdout)
+    assert not any(loaded.values())
+
+
 def test_live_health_endpoint_is_public():
     from fastapi.testclient import TestClient
     from backend.main import app
