@@ -6,10 +6,10 @@
     <meta name="theme-color" content="#f3f6fa">
     <title>VigilantAI | Workplace Safety</title>
     <link rel="stylesheet" href="/style.css?v=20261018-2">
-    <link rel="stylesheet" href="/enterprise.css?v=20261119-4">
+    <link rel="stylesheet" href="/enterprise.css?v=20261119-5">
     <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.8/dist/chart.umd.min.js" defer></script>
     <script src="/auth.js?v=20261102-1" defer></script>
-    <script src="/app.js?v=20261119-6" defer></script>
+    <script src="/app.js?v=20261119-7" defer></script>
 </head>
 <body data-page="home">
     <div class="app-shell">
@@ -24,7 +24,7 @@
         <main class="page-main">
             <header class="page-head home-head">
                 <div><p class="kicker">WORKSPACE / OVERVIEW</p><h1>Workplace safety, in focus.</h1><p class="page-summary">A careful review of uploaded site media, with every result tied to real processing.</p></div>
-                <div class="system-pill" id="systemStatus" data-state="checking">Checking model status</div>
+                <div class="dashboard-head-actions"><button type="button" class="button button-muted" id="refreshDashboard">Refresh data</button><div class="system-pill" id="systemStatus" data-state="checking">Checking model status</div></div>
             </header>
             <section class="hero-scene">
                 <img id="heroPhoto" class="hero-photo" src="https://images.unsplash.com/photo-1504307651254-35680f356dfd?auto=format&amp;fit=crop&amp;w=1800&amp;q=85" alt="Construction workers wearing high-visibility protective gear at a worksite" loading="eager">

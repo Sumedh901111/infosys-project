@@ -84,6 +84,8 @@ Create the Render service from the repository's `render.yaml` Blueprint. Set eve
 
 Firebase Console setup must enable the selected sign-in providers and add the deployed Render hostname to Authorized Domains. No server password database exists: email/password credentials and password hashing are managed by Firebase Authentication. The Firebase Admin email is required; the application no longer grants administrator status to a built-in account if it is missing.
 
+Render Secret Files mounted below `/etc/secrets/` use Render-managed file permissions; the app still checks that the configured file exists, is a readable regular file, and parses as a Firebase service-account credential. For local credential files outside that mount, restrict permissions to the owner (for example, `chmod 600 /path/to/firebase-service-account.json`) and keep the file outside the repository.
+
 Render's persistent disk must contain all runtime data paths in `render.yaml`: SQLite, media uploads, document uploads, extracted documents, annotated media, ChromaDB, and the Hugging Face model cache. The tracked PPE checkpoint is selected with `PPE_MODEL_PATH`; verify it is included in the Git deployment artifact and is readable at runtime. Render TLS terminates HTTPS; the frontend and API are same-origin, so the app does not enable permissive cross-origin API access.
 
 After creating the Blueprint and setting its secrets, deploy from the Render Dashboard or push the configured branch:

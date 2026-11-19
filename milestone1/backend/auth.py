@@ -17,6 +17,16 @@ _firebase_app = None
 _initialisation_error: str | None = None
 _admin_uid: str | None = None
 _firebase_init_lock = Lock()
+RENDER_SECRETS_DIR = Path("/etc/secrets")
+
+
+def _is_render_secret_file(path: Path) -> bool:
+    """Return whether the resolved credential path is inside Render's secret mount."""
+    try:
+        path.relative_to(RENDER_SECRETS_DIR.resolve())
+        return True
+    except ValueError:
+        return False
 
 
 def _init_firebase() -> None:
@@ -47,13 +57,24 @@ def _init_firebase() -> None:
             logger.warning(_initialisation_error)
             return
 
-        resolved = Path(key_path).resolve()
-        if not resolved.is_file():
+        try:
+            resolved = Path(key_path).expanduser().resolve(strict=True)
+            key_stat = resolved.stat()
+        except (OSError, RuntimeError):
             _initialisation_error = (
-                f"Firebase service-account key not found at {resolved}. "
+                "Firebase service-account key is missing or unreadable. "
                 "Authentication is disabled."
             )
             logger.warning(_initialisation_error)
+            return
+
+        if not stat.S_ISREG(key_stat.st_mode):
+            _initialisation_error = "Firebase service-account key must be a regular file."
+            logger.error(_initialisation_error)
+            return
+        if not os.access(resolved, os.R_OK):
+            _initialisation_error = "Firebase service-account key is not readable."
+            logger.error(_initialisation_error)
             return
 
         repository_root = Path(__file__).resolve().parents[2]
@@ -65,7 +86,9 @@ def _init_firebase() -> None:
             _initialisation_error = "Firebase service-account key must be stored outside the repository."
             logger.error(_initialisation_error)
             return
-        if stat.S_IMODE(resolved.stat().st_mode) & 0o077:
+        # Render mounts Secret Files with platform-managed permissions. Continue
+        # enforcing owner-only access for credentials stored on local filesystems.
+        if not _is_render_secret_file(resolved) and stat.S_IMODE(key_stat.st_mode) & 0o077:
             _initialisation_error = "Firebase service-account key permissions must be owner-only (for example, chmod 600)."
             logger.error(_initialisation_error)
             return
@@ -99,8 +122,10 @@ def _init_firebase() -> None:
             _initialisation_error = None
             logger.info("Firebase Admin SDK initialised successfully.")
         except Exception as exc:
-            _initialisation_error = f"Firebase Admin SDK init failed: {exc}"
-            logger.exception(_initialisation_error)
+            # SDK exceptions can include credential parsing context; never log
+            # the exception message or traceback, which could expose key data.
+            _initialisation_error = f"Firebase Admin SDK init failed ({type(exc).__name__})."
+            logger.error(_initialisation_error)
 
 
 def is_auth_enabled() -> bool:

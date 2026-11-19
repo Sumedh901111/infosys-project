@@ -613,3 +613,38 @@ body.login-page { background: #f3f6fa !important; color: var(--text) !important;
 @media (prefers-reduced-motion: reduce) {
     *, *::before, *::after { scroll-behavior: auto !important; animation-duration: .01ms !important; animation-iteration-count: 1 !important; transition-duration: .01ms !important; }
 }
+
+/* Dashboard and analytics refinements retain the original VigilantAI palette. */
+body[data-page="home"] .brand-mark, body[data-page="analytics"] .brand-mark { width: 48px; height: 48px; font-size: 24px; }
+body[data-page="home"] .brand-copy strong, body[data-page="analytics"] .brand-copy strong { font-size: 20px; }
+body[data-page="home"] .brand-copy small, body[data-page="analytics"] .brand-copy small { font-size: 10px; }
+body[data-page="home"] .page-head h1, body[data-page="analytics"] .page-head h1 { font-size: clamp(30px,3vw,38px); }
+body[data-page="home"] .page-summary, body[data-page="analytics"] .page-summary { font-size: 15px; }
+body[data-page="home"] .dashboard-head-actions { display: flex; align-items: center; gap: 10px; }
+body[data-page="home"] .dashboard-head-actions .button { margin: 0; }
+body[data-page="home"] .safety-kpi, body[data-page="analytics"] .safety-kpi {
+    min-height: 148px; padding: 17px; gap: 13px;
+    transition: transform .18s ease, box-shadow .18s ease;
+}
+body[data-page="home"] .safety-kpi:hover, body[data-page="analytics"] .safety-kpi:hover { transform: translateY(-3px); box-shadow: 0 8px 18px rgba(27,47,70,.10) !important; }
+body[data-page="home"] .safety-kpi-title, body[data-page="analytics"] .safety-kpi-title { font-size: 15px !important; }
+body[data-page="home"] .safety-kpi-icon, body[data-page="analytics"] .safety-kpi-icon { width: 38px; height: 38px; flex-basis: 38px; border-radius: 11px; }
+body[data-page="home"] .safety-kpi-icon svg, body[data-page="analytics"] .safety-kpi-icon svg { width: 21px; height: 21px; }
+body[data-page="home"] .safety-kpi strong, body[data-page="analytics"] .safety-kpi strong { font-size: 36px; }
+body[data-page="home"] .safety-kpi small, body[data-page="analytics"] .safety-kpi small { font-size: 12px; }
+body[data-page="home"] .chart-panel, body[data-page="analytics"] .chart-panel { padding: 20px; }
+body[data-page="home"] .panel-heading h2, body[data-page="analytics"] .panel-heading h2 { font-size: 20px; }
+body[data-page="home"] .chart-context, body[data-page="analytics"] .chart-context { font-size: 14px; }
+body[data-page="home"] .chart-canvas-wrap, body[data-page="analytics"] .chart-canvas-wrap { height: 250px; }
+body[data-page="home"] .analytics-filter-grid label, body[data-page="analytics"] .analytics-filter-grid label { font-size: 12px; }
+body[data-page="home"] .analytics-filter-grid input, body[data-page="home"] .analytics-filter-grid select,
+body[data-page="analytics"] .analytics-filter-grid input, body[data-page="analytics"] .analytics-filter-grid select { min-height: 40px; font-size: 14px; }
+body[data-page="home"] .analytics-heading-icon, body[data-page="analytics"] .analytics-heading-icon { width: 42px; height: 42px; flex-basis: 42px; border-radius: 12px; }
+body[data-page="home"] .analytics-heading-icon svg, body[data-page="analytics"] .analytics-heading-icon svg { width: 23px; height: 23px; }
+body[data-page="home"] .analytics-stat-section .metric > span, body[data-page="analytics"] .analytics-stat-section .metric > span { font-size: 13px; }
+body[data-page="home"] .analytics-stat-section .metric strong, body[data-page="analytics"] .analytics-stat-section .metric strong { font-size: 32px; }
+body[data-page="home"] .analytics-stat-section .metric small, body[data-page="analytics"] .analytics-stat-section .metric small { font-size: 12px; }
+@media (max-width: 780px) {
+    body[data-page="home"] .dashboard-head-actions { width: 100%; flex-wrap: wrap; }
+    body[data-page="home"] .safety-kpi, body[data-page="analytics"] .safety-kpi { min-height: 138px; padding: 14px; }
+}

@@ -511,6 +511,14 @@ async function downloadWorkplaceSummaryPdf(triggerButton) {
 }
 
 function initHomePage() {
+    document.getElementById("refreshDashboard")?.addEventListener("click", async (event) => {
+        const button = event.currentTarget;
+        button.disabled = true;
+        button.textContent = "Refreshing…";
+        await Promise.allSettled([loadDashboardMetrics(), loadLatestSavedAnalysis()]);
+        button.disabled = false;
+        button.textContent = "Refresh data";
+    });
     const heroPhoto = document.getElementById("heroPhoto");
     if (heroPhoto) {
         heroPhoto.addEventListener("error", () => {
@@ -809,6 +817,15 @@ function renderDashboardCharts(analytics) {
             options: {
                 responsive: true,
                 maintainAspectRatio: false,
+                onHover: (event, elements) => { if (event.native) event.native.target.style.cursor = spec.key === "Violation" && elements.length ? "pointer" : "default"; },
+                onClick: (_event, elements) => {
+                    if (spec.key !== "Violation" || !elements.length) return;
+                    const row = rows[elements[0].index];
+                    const category = String(row.label || "").toLowerCase().replace(/^missing\s+/, "");
+                    if (["helmet", "vest", "gloves", "goggles", "boots"].includes(category)) {
+                        window.location.href = `/reports.html?violations=true&violation_category=${encodeURIComponent(category)}`;
+                    }
+                },
                 plugins: {
                     legend: { display: false },
                     tooltip: { callbacks: { label: (item) => `${item.dataset.label}: ${item.parsed.y ?? item.parsed}` } },
@@ -1844,6 +1861,14 @@ async function initAnalyticsPage() {
             responsive: true,
             maintainAspectRatio: false,
             animation: { duration: 250 },
+            onHover: (event, elements) => { if (event.native) event.native.target.style.cursor = name === "confirmedPpe" && elements.length ? "pointer" : "default"; },
+            onClick: (_event, elements) => {
+                if (name !== "confirmedPpe" || !elements.length) return;
+                const category = String(labels[elements[0].index] || "").toLowerCase().replace(/^missing\s+/, "");
+                if (["helmet", "vest", "gloves", "goggles", "boots"].includes(category)) {
+                    window.location.href = `/reports.html?violations=true&violation_category=${encodeURIComponent(category)}`;
+                }
+            },
             plugins: {
                 legend: {
                     display: isDonut,

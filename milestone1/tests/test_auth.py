@@ -1,6 +1,8 @@
 from __future__ import annotations
 
 import importlib
+import json
+import logging
 import subprocess
 import sys
 import time
@@ -34,8 +36,12 @@ def _fake_firebase_sdk(monkeypatch, key_path: Path, *, existing_app=None):
 
     class FakeCredentials:
         @staticmethod
-        def Certificate(_path):
-            return SimpleNamespace(project_id="test-project")
+        def Certificate(path):
+            credential = json.loads(Path(path).read_text(encoding="utf-8"))
+            required = {"type", "project_id", "private_key", "client_email"}
+            if not required.issubset(credential) or credential["type"] != "service_account":
+                raise ValueError("Invalid service-account credential")
+            return SimpleNamespace(project_id=credential["project_id"])
 
     fake_sdk = ModuleType("firebase_admin")
     fake_sdk.auth = FakeFirebaseAuth
@@ -68,7 +74,13 @@ def _fake_firebase_sdk(monkeypatch, key_path: Path, *, existing_app=None):
 
 def _make_key_file(tmp_path: Path) -> Path:
     key_path = tmp_path / "service-account.json"
-    key_path.write_text("test credential placeholder", encoding="utf-8")
+    key_path.write_text(json.dumps({
+        "type": "service_account",
+        "project_id": "test-project",
+        "private_key_id": "test-key-id",
+        "private_key": "-----BEGIN PRIVATE KEY-----\\nfake-key-material\\n-----END PRIVATE KEY-----",
+        "client_email": "firebase-admin@example.test",
+    }), encoding="utf-8")
     key_path.chmod(0o600)
     return key_path
 
@@ -100,6 +112,54 @@ def test_firebase_initialization_reuses_matching_default_app(monkeypatch, tmp_pa
     assert auth.is_auth_enabled()
     assert auth._firebase_app is existing_app
     assert counts == {"initialize": 0, "lookup": 1}
+
+
+def test_local_service_account_file_requires_owner_only_permissions(monkeypatch, tmp_path):
+    key_path = _make_key_file(tmp_path)
+    key_path.chmod(0o644)
+    counts = _fake_firebase_sdk(monkeypatch, key_path)
+
+    assert auth.is_auth_enabled() is False
+    assert "permissions must be owner-only" in auth._initialisation_error
+    assert counts == {"initialize": 0, "lookup": 0}
+
+
+def test_render_secret_file_uses_platform_managed_permissions(monkeypatch, tmp_path):
+    secrets_dir = tmp_path / "etc" / "secrets"
+    secrets_dir.mkdir(parents=True)
+    key_path = secrets_dir / "firebase-service-account.json"
+    key_path.write_text(json.dumps({
+        "type": "service_account",
+        "project_id": "test-project",
+        "private_key_id": "render-key-id",
+        "private_key": "-----BEGIN PRIVATE KEY-----\\nrender-key-material\\n-----END PRIVATE KEY-----",
+        "client_email": "firebase-admin@example.test",
+    }), encoding="utf-8")
+    key_path.chmod(0o644)
+    monkeypatch.setattr(auth, "RENDER_SECRETS_DIR", secrets_dir)
+    counts = _fake_firebase_sdk(monkeypatch, key_path)
+
+    assert auth.is_auth_enabled() is True
+    assert counts == {"initialize": 1, "lookup": 1}
+
+
+def test_invalid_service_account_credentials_are_not_logged(monkeypatch, tmp_path, caplog):
+    key_path = _make_key_file(tmp_path)
+    counts = _fake_firebase_sdk(monkeypatch, key_path)
+    secret_marker = "do-not-log-private-key"
+
+    class InvalidCredentials:
+        @staticmethod
+        def Certificate(_path):
+            raise ValueError(secret_marker)
+
+    monkeypatch.setitem(sys.modules["firebase_admin"].__dict__, "credentials", InvalidCredentials)
+    caplog.set_level(logging.ERROR, logger=auth.__name__)
+
+    assert auth.is_auth_enabled() is False
+    assert "ValueError" in auth._initialisation_error
+    assert secret_marker not in caplog.text
+    assert counts == {"initialize": 0, "lookup": 0}
 
 
 def test_admin_email_is_required_and_no_maintainer_fallback_is_used(monkeypatch, tmp_path):
