@@ -1,4 +1,6 @@
 import json
+import hashlib
+import re
 import sqlite3
 from contextlib import contextmanager
 from datetime import datetime, timezone
@@ -8,10 +10,110 @@ from typing import Iterator
 from backend.config import DATABASE_PATH, DOCUMENT_UPLOAD_DIR, MEDIA_UPLOAD_DIR, RESULTS_DIR
 
 
+def _normalize_violation_item(value: object) -> str:
+    return re.sub(r"[^a-z0-9]+", " ", str(value or "").casefold()).strip()
+
+
+def _violation_identity(analysis_id: str, person_id: str, item: str) -> str:
+    stable_key = "\0".join((analysis_id, person_id, _normalize_violation_item(item)))
+    return hashlib.sha256(stable_key.encode("utf-8")).hexdigest()
+
+
+def _sync_saved_analysis_violations(connection: sqlite3.Connection, analysis: dict) -> None:
+    assessment = analysis.get("safety_assessment") or {}
+    if analysis.get("status") != "completed" or not isinstance(assessment, dict):
+        return
+    grouped: dict[tuple[str, str], list[dict]] = {}
+    confirmed = list(assessment.get("violation_details") or [])
+    # Older assessments may have stored explicit negative evidence in the
+    # person/item record without materializing a violation_details entry.
+    # Reconstruct only when that saved assessment explicitly marked the item
+    # missing and retained negative-class evidence.
+    for person in assessment.get("person_assessments") or []:
+        person_id = str(person.get("person_id") or "").strip()
+        if not person_id:
+            continue
+        for item_result in person.get("all_supported_items") or person.get("assessed_items") or []:
+            status = str(item_result.get("status") or "").casefold()
+            evidence_items = item_result.get("negative_evidence") or []
+            if status not in {"explicitly_missing", "missing"} or not evidence_items:
+                continue
+            confirmed.extend({"person_id": person_id, "item": item_result.get("item"), **evidence} for evidence in evidence_items)
+
+    for violation in confirmed:
+        person_id = str(violation.get("person_id") or "").strip()
+        item = _normalize_violation_item(violation.get("item"))
+        if not person_id or item not in {"helmet", "vest", "gloves", "boots", "goggles"}:
+            continue
+        grouped.setdefault((person_id, item), []).append(violation)
+    for (person_id, item), evidence_items in grouped.items():
+        violation_id = _violation_identity(analysis["analysis_id"], person_id, item)
+        evidence = [{
+            key: detail[key]
+            for key in ("class_name", "confidence", "bbox_xyxy", "frame_index")
+            if key in detail
+        } for detail in evidence_items]
+        evidence = list({
+            json.dumps(item, sort_keys=True, separators=(",", ":")): item
+            for item in evidence
+        }.values())
+        evidence_json = json.dumps(evidence, separators=(",", ":"))
+        violation = evidence_items[0]
+        recorded_status = violation.get("resolution_status")
+        resolution_status = recorded_status if recorded_status in {"pending", "resolved"} else "pending"
+        resolved_at = violation.get("resolved_at") if resolution_status == "resolved" else None
+        resolved_by = violation.get("resolved_by") if resolution_status == "resolved" else None
+        remarks = violation.get("resolution_remarks") or violation.get("remarks")
+        inserted = connection.execute(
+            """
+            INSERT OR IGNORE INTO violations (
+                violation_id, analysis_id, person_id, item, status, created_at,
+                resolved_at, resolved_by, remarks, evidence_json
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            (
+                violation_id,
+                analysis["analysis_id"],
+                person_id,
+                item,
+                resolution_status,
+                analysis.get("created_at") or datetime.now(timezone.utc).isoformat(),
+                resolved_at,
+                resolved_by,
+                remarks,
+                evidence_json,
+            ),
+        )
+        # Fill the additive evidence field for legacy rows without changing status/history.
+        connection.execute(
+            "UPDATE violations SET evidence_json = ? WHERE violation_id = ? "
+            "AND (evidence_json IS NULL OR evidence_json = '')",
+            (evidence_json, violation_id),
+        )
+        if inserted.rowcount:
+            changed_at = resolved_at or analysis.get("created_at") or datetime.now(timezone.utc).isoformat()
+            connection.execute(
+                """
+                INSERT INTO violation_resolution_history (
+                    violation_id, previous_status, new_status, changed_at,
+                    changed_by, remarks
+                ) VALUES (?, NULL, ?, ?, ?, ?)
+                """,
+                (
+                    violation_id,
+                    resolution_status,
+                    changed_at,
+                    resolved_by or "system",
+                    remarks or "Violation recorded from saved assessment.",
+                ),
+            )
+
+
 @contextmanager
 def database_connection() -> Iterator[sqlite3.Connection]:
     connection = sqlite3.connect(DATABASE_PATH)
     connection.row_factory = sqlite3.Row
+    connection.execute("PRAGMA foreign_keys = ON")
 
     try:
         yield connection
@@ -54,6 +156,44 @@ def initialize_database() -> None:
             connection.execute("ALTER TABLE analyses ADD COLUMN safety_assessment_json TEXT")
         if "owner_uid" not in columns:
             connection.execute("ALTER TABLE analyses ADD COLUMN owner_uid TEXT")
+        connection.execute(
+            """
+            CREATE TABLE IF NOT EXISTS violations (
+                violation_id TEXT PRIMARY KEY,
+                analysis_id TEXT NOT NULL,
+                person_id TEXT NOT NULL,
+                item TEXT NOT NULL,
+                status TEXT NOT NULL CHECK (status IN ('pending', 'resolved')),
+                created_at TEXT NOT NULL,
+                resolved_at TEXT,
+                resolved_by TEXT,
+                remarks TEXT,
+                UNIQUE (analysis_id, person_id, item),
+                FOREIGN KEY (analysis_id) REFERENCES analyses(analysis_id)
+            )
+            """
+        )
+        violation_columns = {
+            row["name"] for row in connection.execute("PRAGMA table_info(violations)").fetchall()
+        }
+        if "evidence_json" not in violation_columns:
+            connection.execute("ALTER TABLE violations ADD COLUMN evidence_json TEXT")
+        connection.execute(
+            """
+            CREATE TABLE IF NOT EXISTS violation_resolution_history (
+                event_id INTEGER PRIMARY KEY AUTOINCREMENT,
+                violation_id TEXT NOT NULL,
+                previous_status TEXT,
+                new_status TEXT NOT NULL CHECK (new_status IN ('pending', 'resolved')),
+                changed_at TEXT NOT NULL,
+                changed_by TEXT NOT NULL,
+                remarks TEXT,
+                FOREIGN KEY (violation_id) REFERENCES violations(violation_id)
+            )
+            """
+        )
+        connection.execute("CREATE INDEX IF NOT EXISTS violations_analysis_idx ON violations(analysis_id)")
+        connection.execute("CREATE INDEX IF NOT EXISTS violations_status_idx ON violations(status)")
         connection.execute(
             "CREATE INDEX IF NOT EXISTS analyses_created_at_idx "
             "ON analyses(created_at DESC)"
@@ -128,6 +268,17 @@ def initialize_database() -> None:
         connection.execute("CREATE INDEX IF NOT EXISTS documents_category_idx ON documents(category)")
         connection.execute("CREATE INDEX IF NOT EXISTS media_uploads_owner_idx ON media_uploads(owner_uid)")
         connection.execute("CREATE INDEX IF NOT EXISTS repositories_owner_idx ON repositories(owner_uid)")
+        existing_assessments = connection.execute(
+            "SELECT analysis_id, status, created_at, safety_assessment_json FROM analyses "
+            "WHERE status = 'completed' AND safety_assessment_json IS NOT NULL"
+        ).fetchall()
+        for row in existing_assessments:
+            _sync_saved_analysis_violations(connection, {
+                "analysis_id": row["analysis_id"],
+                "status": row["status"],
+                "created_at": row["created_at"],
+                "safety_assessment": json.loads(row["safety_assessment_json"] or "{}"),
+            })
 
 
 def ownership_schema_ready() -> bool:
@@ -221,6 +372,7 @@ def register_media_upload(stored_filename: str, owner_uid: str) -> None:
 
 
 def create_analysis(record: dict) -> dict:
+    created_at = datetime.now(timezone.utc).isoformat()
     with database_connection() as connection:
         connection.execute(
             """
@@ -237,7 +389,7 @@ def create_analysis(record: dict) -> dict:
                 record["media_type"],
                 record["size_bytes"],
                 record["status"],
-                datetime.now(timezone.utc).isoformat(),
+                created_at,
                 record.get("error"),
                 json.dumps(record["detections"]) if record.get("detections") is not None else None,
                 record.get("annotated_filename"),
@@ -245,6 +397,10 @@ def create_analysis(record: dict) -> dict:
                 record.get("owner_uid"),
             ),
         )
+        _sync_saved_analysis_violations(connection, {
+            **record,
+            "created_at": created_at,
+        })
 
     return get_analysis(record["analysis_id"])
 
@@ -257,6 +413,163 @@ def _serialize_record(row: sqlite3.Row) -> dict:
     return record
 
 
+def _attach_violation_resolution(records: list[dict]) -> list[dict]:
+    analysis_ids = list(dict.fromkeys(record["analysis_id"] for record in records))
+    if not analysis_ids:
+        return records
+    resolution_by_key = {}
+    with database_connection() as connection:
+        for start in range(0, len(analysis_ids), 500):
+            batch = analysis_ids[start:start + 500]
+            placeholders = ",".join("?" for _ in batch)
+            rows = connection.execute(
+                f"SELECT violation_id, analysis_id, person_id, item, status, created_at, resolved_at, resolved_by, remarks, evidence_json "
+                f"FROM violations WHERE analysis_id IN ({placeholders})",
+                batch,
+            ).fetchall()
+            for row in rows:
+                resolution_by_key[(row["analysis_id"], row["person_id"], _normalize_violation_item(row["item"]))] = dict(row)
+    for record in records:
+        assessment = record.get("safety_assessment")
+        if not isinstance(assessment, dict):
+            continue
+        details = assessment.setdefault("violation_details", [])
+        represented = set()
+        for violation in details:
+            person_id = str(violation.get("person_id") or "").strip()
+            item = _normalize_violation_item(violation.get("item"))
+            if person_id and item:
+                represented.add((person_id, item))
+            resolution = resolution_by_key.get((record["analysis_id"], person_id, item))
+            if resolution:
+                violation.update({
+                    "violation_id": resolution["violation_id"],
+                    "resolution_status": resolution["status"],
+                    "resolved_at": resolution["resolved_at"],
+                    "resolved_by": resolution["resolved_by"],
+                    "resolution_remarks": resolution["remarks"],
+                })
+            else:
+                violation.setdefault("resolution_status", "pending")
+        for (analysis_id, person_id, item), resolution in resolution_by_key.items():
+            if analysis_id != record["analysis_id"] or (person_id, item) in represented:
+                continue
+            try:
+                evidence = json.loads(resolution.get("evidence_json") or "[]")
+            except (TypeError, json.JSONDecodeError):
+                evidence = []
+            details.append({
+                "violation_id": resolution["violation_id"],
+                "person_id": person_id,
+                "item": item,
+                "description": f"Missing {item.title()}",
+                "resolution_status": resolution["status"],
+                "created_at": resolution["created_at"],
+                "resolved_at": resolution["resolved_at"],
+                "resolved_by": resolution["resolved_by"],
+                "resolution_remarks": resolution["remarks"],
+                "evidence": evidence,
+            })
+    return records
+
+
+def list_violations(owner_uid: str | None = None, status: str | None = None) -> list[dict]:
+    conditions = []
+    parameters = []
+    if owner_uid is not None:
+        conditions.append("a.owner_uid = ?")
+        parameters.append(owner_uid)
+    if status:
+        conditions.append("v.status = ?")
+        parameters.append(status)
+    where_clause = " WHERE " + " AND ".join(conditions) if conditions else ""
+    with database_connection() as connection:
+        rows = connection.execute(
+            """
+            SELECT v.violation_id, v.analysis_id, v.person_id, v.item, v.status,
+                   v.created_at, v.resolved_at, v.resolved_by, v.remarks, v.evidence_json,
+                   a.original_filename, a.media_type
+            FROM violations v JOIN analyses a ON a.analysis_id = v.analysis_id
+            """ + where_clause + " ORDER BY v.created_at DESC, v.violation_id",
+            parameters,
+        ).fetchall()
+    items = [dict(row) for row in rows]
+    for item in items:
+        try:
+            item["evidence"] = json.loads(item.pop("evidence_json") or "[]")
+        except (TypeError, json.JSONDecodeError):
+            item["evidence"] = []
+    return items
+
+
+def update_violation_status(
+    violation_id: str,
+    status: str,
+    changed_by: str,
+    remarks: str | None = None,
+    owner_uid: str | None = None,
+) -> dict | None:
+    if status not in {"pending", "resolved"}:
+        raise ValueError("Unsupported violation resolution status.")
+    now = datetime.now(timezone.utc).isoformat()
+    with database_connection() as connection:
+        connection.execute("BEGIN IMMEDIATE")
+        query = (
+            "SELECT v.* FROM violations v JOIN analyses a ON a.analysis_id = v.analysis_id "
+            "WHERE v.violation_id = ?"
+        )
+        parameters = [violation_id]
+        if owner_uid is not None:
+            query += " AND a.owner_uid = ?"
+            parameters.append(owner_uid)
+        current = connection.execute(query, parameters).fetchone()
+        if current is None:
+            return None
+        previous_status = current["status"]
+        if previous_status == status:
+            return {"conflict": True, "status": previous_status}
+        resolved_at = now if status == "resolved" else None
+        resolved_by = changed_by if status == "resolved" else None
+        connection.execute(
+            "UPDATE violations SET status = ?, resolved_at = ?, resolved_by = ?, remarks = ? WHERE violation_id = ?",
+            (status, resolved_at, resolved_by, remarks, violation_id),
+        )
+        connection.execute(
+            """
+            INSERT INTO violation_resolution_history (
+                violation_id, previous_status, new_status, changed_at, changed_by, remarks
+            ) VALUES (?, ?, ?, ?, ?, ?)
+            """,
+            (violation_id, previous_status, status, now, changed_by, remarks),
+        )
+        updated = connection.execute(
+            "SELECT * FROM violations WHERE violation_id = ?", (violation_id,)
+        ).fetchone()
+    return dict(updated)
+
+
+def get_violation_history(violation_id: str, owner_uid: str | None = None) -> list[dict] | None:
+    with database_connection() as connection:
+        query = (
+            "SELECT h.event_id, h.violation_id, h.previous_status, h.new_status, h.changed_at, h.changed_by, h.remarks "
+            "FROM violation_resolution_history h JOIN violations v ON v.violation_id = h.violation_id "
+            "JOIN analyses a ON a.analysis_id = v.analysis_id WHERE h.violation_id = ?"
+        )
+        parameters = [violation_id]
+        if owner_uid is not None:
+            query += " AND a.owner_uid = ?"
+            parameters.append(owner_uid)
+        exists = connection.execute(
+            "SELECT 1 FROM violations v JOIN analyses a ON a.analysis_id = v.analysis_id WHERE v.violation_id = ?"
+            + (" AND a.owner_uid = ?" if owner_uid is not None else ""),
+            parameters,
+        ).fetchone()
+        if not exists:
+            return None
+        rows = connection.execute(query + " ORDER BY h.event_id", parameters).fetchall()
+    return [dict(row) for row in rows]
+
+
 def get_analysis(analysis_id: str, owner_uid: str | None = None) -> dict | None:
     owner_clause = " AND owner_uid = ?" if owner_uid is not None else ""
     parameters = (analysis_id, owner_uid) if owner_uid is not None else (analysis_id,)
@@ -265,7 +578,9 @@ def get_analysis(analysis_id: str, owner_uid: str | None = None) -> dict | None:
             f"SELECT * FROM analyses WHERE analysis_id = ?{owner_clause}", parameters
         ).fetchone()
 
-    return _serialize_record(row) if row else None
+    if not row:
+        return None
+    return _attach_violation_resolution([_serialize_record(row)])[0]
 
 
 def list_analyses(
@@ -276,6 +591,9 @@ def list_analyses(
     date_from: str | None = None,
     date_to: str | None = None,
     owner_uid: str | None = None,
+    resolution_status: str | None = None,
+    violation_category: str | None = None,
+    offset: int = 0,
 ) -> list[dict]:
     conditions = []
     parameters = []
@@ -296,25 +614,29 @@ def list_analyses(
     if date_to:
         conditions.append("substr(created_at, 1, 10) <= ?")
         parameters.append(date_to)
+    if resolution_status in {"pending", "resolved"}:
+        conditions.append(
+            "analysis_id IN (SELECT analysis_id FROM violations WHERE status = ?)"
+        )
+        parameters.append(resolution_status)
+    if violation_category:
+        conditions.append(
+            "analysis_id IN (SELECT analysis_id FROM violations WHERE item = ?)"
+        )
+        parameters.append(violation_category)
+    if violation is True:
+        conditions.append("analysis_id IN (SELECT analysis_id FROM violations)")
+    elif violation is False:
+        conditions.append("analysis_id NOT IN (SELECT analysis_id FROM violations)")
 
     where_clause = " WHERE " + " AND ".join(conditions) if conditions else ""
     with database_connection() as connection:
         rows = connection.execute(
-            f"SELECT * FROM analyses{where_clause} ORDER BY created_at DESC LIMIT ?",
-            (*parameters, max(1, min(limit, 200))),
+            f"SELECT * FROM analyses{where_clause} ORDER BY created_at DESC, analysis_id DESC LIMIT ? OFFSET ?",
+            (*parameters, max(1, min(limit, 201)), max(0, offset)),
         ).fetchall()
 
-    analyses = [_serialize_record(row) for row in rows]
-    if violation is not None:
-        analyses = [
-            analysis
-            for analysis in analyses
-            if analysis["detections"]
-            and all(item.get("violation") is not None for item in analysis["detections"])
-            and any(item.get("violation") is True for item in analysis["detections"])
-            == violation
-        ]
-    return analyses
+    return _attach_violation_resolution([_serialize_record(row) for row in rows])
 
 
 def analytics_summary(
@@ -398,6 +720,28 @@ def analytics_summary(
         current_status = record["status"]
         status_counts[current_status] = status_counts.get(current_status, 0) + 1
 
+    # Canonical PPE categories deliberately exclude explicit absence classes such as
+    # ``no_gloves``: those are assessment evidence, not equipment detections.
+    ppe_categories = {
+        "helmet": {"helmet", "hardhat", "hard hat"},
+        "safety vest": {"vest", "safety vest", "high visibility vest", "hi vis vest"},
+        "gloves": {"glove", "gloves", "safety gloves"},
+        "safety boots": {"boot", "boots", "safety boot", "safety boots", "footwear"},
+        "goggles": {"goggle", "goggles", "safety goggles", "glasses", "eye protection"},
+    }
+    category_labels = {
+        "helmet": "Helmet",
+        "safety vest": "Vest",
+        "gloves": "Gloves",
+        "safety boots": "Boots",
+        "goggles": "Goggles",
+    }
+    normalized_categories = {
+        re.sub(r"[^a-z0-9]+", " ", label.casefold()).strip(): category
+        for category, aliases in ppe_categories.items()
+        for label in aliases
+    }
+    ppe_counts: dict[str, int] = {category: 0 for category in ppe_categories}
     class_counts: dict[str, int] = {}
     label_display_map: dict[str, str] = {}
     activity_counts: dict[str, int] = {}
@@ -407,8 +751,9 @@ def analytics_summary(
     people_detected_count = 0
     confidence_scores = []
     person_scores = []
+    configured_score_points = 0.0
+    configured_score_denominator = 0.0
     risk_counts: dict[str, int] = {}
-    violation_counts: dict[str, int] = {}
     score_activity: dict[str, list[float]] = {}
     assessed_analyses_count = 0
     assessed_person_count = 0
@@ -427,7 +772,8 @@ def analytics_summary(
         detections = [
             item
             for item in all_detections
-            if not detection_class or item.get("class_name") == detection_class
+            if not detection_class
+            or str(item.get("class_name") or "").casefold() == detection_class.casefold()
         ]
         detection_count += len(detections)
         detected_people = sum(
@@ -441,12 +787,14 @@ def analytics_summary(
             label = detection.get("class_name")
             if not label:
                 continue
-            # Normalize label case for aggregation
-            label_key = label.lower()
-            class_counts[label_key] = class_counts.get(label_key, 0) + 1
-            # Store a display-friendly label (title case) if not already stored
-            if label_key not in label_display_map:
-                label_display_map[label_key] = label.title()
+            normalized_label = re.sub(r"[^a-z0-9]+", " ", str(label).casefold()).strip()
+            category = normalized_categories.get(normalized_label)
+            if category:
+                ppe_counts[category] += 1
+            # Keep the legacy all-class distribution intact for existing API clients.
+            class_key = str(label).casefold()
+            class_counts[class_key] = class_counts.get(class_key, 0) + 1
+            label_display_map.setdefault(class_key, str(label).title())
             confidence = detection.get("confidence")
             if isinstance(confidence, (int, float)) and 0 <= confidence <= 1:
                 confidence_scores.append(float(confidence))
@@ -462,16 +810,52 @@ def analytics_summary(
             if isinstance(score, (int, float)) and 0 <= score <= 100:
                 numeric_score = float(score)
                 person_scores.append(numeric_score)
+                assessed_items = person.get("assessed_items") or []
+                weights = [
+                    float(item["weight"])
+                    for item in assessed_items
+                    if isinstance(item, dict)
+                    and isinstance(item.get("weight"), (int, float))
+                    and item["weight"] > 0
+                ]
+                if not weights:
+                    assessment_weights = assessment.get("weights") or {}
+                    configured_items = person.get("configured_items") or assessment.get("configured_required_items") or []
+                    weights = [
+                        float(assessment_weights.get(item, 1))
+                        for item in configured_items
+                        if isinstance(assessment_weights.get(item, 1), (int, float))
+                        and assessment_weights.get(item, 1) > 0
+                    ]
+                score_denominator = sum(weights) or 1.0
+                configured_score_points += numeric_score * score_denominator
+                configured_score_denominator += score_denominator
                 score_activity.setdefault(day, []).append(numeric_score)
                 risk_level = str(person.get("risk_level", "unknown"))
                 risk_counts[risk_level] = risk_counts.get(risk_level, 0) + 1
             else:
                 insufficient_person_count += 1
 
-        for violation in assessment.get("violation_details", []):
-            category = str(violation.get("item", "unknown"))
-            violation_counts[category] = violation_counts.get(category, 0) + 1
-            model_indicated_violation_count += 1
+    violation_counts: dict[str, int] = {category: 0 for category in ppe_categories}
+    resolution_counts = {"pending": 0, "resolved": 0}
+    analysis_ids = list(dict.fromkeys(record["analysis_id"] for record in records))
+    with database_connection() as connection:
+        for start in range(0, len(analysis_ids), 500):
+            batch = analysis_ids[start:start + 500]
+            placeholders = ",".join("?" for _ in batch)
+            rows = connection.execute(
+                f"SELECT status, item, COUNT(*) AS total FROM violations "
+                f"WHERE analysis_id IN ({placeholders}) GROUP BY status, item",
+                batch,
+            ).fetchall()
+            for row in rows:
+                resolution_counts[row["status"]] += row["total"]
+                category = normalized_categories.get(
+                    re.sub(r"[^a-z0-9]+", " ", str(row["item"] or "").casefold()).strip()
+                )
+                if category:
+                    violation_counts[category] += row["total"]
+    model_indicated_violation_count = sum(resolution_counts.values())
 
     confidence_histogram = []
     if confidence_scores:
@@ -501,9 +885,7 @@ def analytics_summary(
         "images_analyzed": image_count,
         "videos_analyzed": video_count,
         "total_detections": detection_count,
-        "ppe_detection_count": sum(
-            count for label, count in class_counts.items() if label not in {"person", "none"}
-        ),
+        "ppe_detection_count": sum(ppe_counts.values()),
         "total_people_detected": people_detected_count,
         "failed_analyses": failed_count,
         "total_violations": None,
@@ -515,6 +897,13 @@ def analytics_summary(
         "mean_person_score": round(sum(person_scores) / len(person_scores), 1) if person_scores else None,
         "model_indicated_violation_count": model_indicated_violation_count,
         "confirmed_violation_count": model_indicated_violation_count,
+        "resolved_violation_count": resolution_counts["resolved"],
+        "pending_violation_count": resolution_counts["pending"],
+        "resolution_tracking_available": True,
+        "resolution_percentage": round(100 * resolution_counts["resolved"] / model_indicated_violation_count, 1)
+        if model_indicated_violation_count else None,
+        "configured_ppe_score_percent": round(configured_score_points / configured_score_denominator, 1)
+        if configured_score_denominator else None,
         "safety_rule_config": safety_rule_config if safety_rules_configured else None,
         "scheduled_jobs_available": False,
         "queued_analyses": [
@@ -547,9 +936,8 @@ def analytics_summary(
             for label, count in sorted(class_counts.items())
         ],
         "ppe_class_distribution": [
-            {"label": label_display_map.get(label, label.title()), "count": count}
-            for label, count in sorted(class_counts.items())
-            if label not in {"person", "none"}
+            {"label": category_labels[category], "count": count}
+            for category, count in ppe_counts.items()
         ],
         "media_distribution": [
             {"label": label, "count": count}
@@ -574,8 +962,9 @@ def analytics_summary(
             for day, scores in sorted(score_activity.items())
         ],
         "violation_distribution": [
-            {"label": label, "count": count}
-            for label, count in sorted(violation_counts.items())
+            {"label": f"Missing {category_labels[category]}", "count": count}
+            for category, count in violation_counts.items()
+            if count
         ],
         "activity": [
             {"date": date, "count": count}

@@ -102,6 +102,43 @@ def test_firebase_initialization_reuses_matching_default_app(monkeypatch, tmp_pa
     assert counts == {"initialize": 0, "lookup": 1}
 
 
+def test_admin_email_is_required_and_no_maintainer_fallback_is_used(monkeypatch, tmp_path):
+    key_path = _make_key_file(tmp_path)
+    monkeypatch.setenv("FIREBASE_SA_KEY_PATH", str(key_path))
+    monkeypatch.delenv("FIREBASE_ADMIN_EMAIL", raising=False)
+    monkeypatch.setattr(auth, "_firebase_app", None)
+    monkeypatch.setattr(auth, "_admin_uid", None)
+    monkeypatch.setattr(auth, "_initialisation_error", None)
+
+    assert auth.is_auth_enabled() is False
+    assert "FIREBASE_ADMIN_EMAIL" in auth._initialisation_error
+
+
+def test_firebase_web_config_is_served_from_environment(monkeypatch):
+    from backend.main import app
+
+    monkeypatch.setenv("FIREBASE_WEB_API_KEY", "public-web-key")
+    monkeypatch.setenv("FIREBASE_AUTH_DOMAIN", "example.firebaseapp.com")
+    monkeypatch.setenv("FIREBASE_PROJECT_ID", "example-project")
+    response = TestClient(app).get("/firebase-config.json")
+    assert response.status_code == 200
+    assert response.json() == {
+        "apiKey": "public-web-key",
+        "authDomain": "example.firebaseapp.com",
+        "projectId": "example-project",
+    }
+    assert response.headers["cache-control"] == "no-store"
+
+
+def test_firebase_web_config_fails_closed_when_unconfigured(monkeypatch):
+    from backend.main import app
+
+    for name in ("FIREBASE_WEB_API_KEY", "FIREBASE_AUTH_DOMAIN", "FIREBASE_PROJECT_ID"):
+        monkeypatch.delenv(name, raising=False)
+    response = TestClient(app).get("/firebase-config.json")
+    assert response.status_code == 503
+
+
 def test_verify_id_token_accepts_valid_token(monkeypatch):
     claims = {"uid": "user-uid", "email": "user@example.test"}
     monkeypatch.setattr(auth, "_firebase_app", object())

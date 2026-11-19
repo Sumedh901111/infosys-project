@@ -75,15 +75,71 @@ def test_analytics_people_and_confirmed_violations_are_saved_and_user_scoped(mon
 
     assert result["completed_analyses"] == 2
     assert result["total_people_detected"] == 4
-    assert result["ppe_detection_count"] == 2
+    assert result["ppe_detection_count"] == 1
     assert result["ppe_class_distribution"] == [
         {"label": "Helmet", "count": 1},
-        {"label": "No_Gloves", "count": 1},
+        {"label": "Vest", "count": 0},
+        {"label": "Gloves", "count": 0},
+        {"label": "Boots", "count": 0},
+        {"label": "Goggles", "count": 0},
     ]
     assert result["confirmed_violation_count"] == 1
     assert result["model_indicated_violation_count"] == 1
-    assert result["violation_distribution"] == [{"label": "gloves", "count": 1}]
+    assert result["violation_distribution"] == [{"label": "Missing Gloves", "count": 1}]
     assert result["assessed_person_count"] == 1
+
+
+def test_analytics_normalizes_five_ppe_categories_and_deduplicates_confirmed_assessment_items(monkeypatch, tmp_path):
+    monkeypatch.setattr(database, "RESULTS_DIR", tmp_path)
+    monkeypatch.setattr(database, "DATABASE_PATH", tmp_path / "canonical.sqlite3")
+    monkeypatch.setattr(database, "MEDIA_UPLOAD_DIR", tmp_path / "uploads")
+    monkeypatch.setattr(database, "DOCUMENT_UPLOAD_DIR", tmp_path / "uploads" / "documents")
+    database.initialize_database()
+
+    database.create_analysis(_record(
+        "canonical-user-a",
+        "user-a",
+        "image",
+        [
+            {"class_name": "Helmet", "confidence": 0.96},
+            {"class_name": "Safety Vest", "confidence": 0.91},
+            {"class_name": "GLOVES", "confidence": 0.88},
+            {"class_name": "safety_boots", "confidence": 0.84},
+            {"class_name": "Goggles", "confidence": 0.83},
+            {"class_name": "No_Gloves", "confidence": 0.97},
+            {"class_name": "No_Boots", "confidence": 0.95},
+            {"class_name": "No_Helmet", "confidence": 0.94},
+            {"class_name": "No_Goggle", "confidence": 0.93},
+        ],
+        {
+            "status": "completed",
+            "person_assessments": [{"person_id": "worker-1", "safety_score": 75, "risk_level": "moderate"}],
+            "violation_details": [
+                {"person_id": "worker-1", "item": "gloves", "class_name": "no_gloves"},
+                {"person_id": "worker-1", "item": "Gloves", "class_name": "No_Gloves"},
+                {"person_id": "worker-1", "item": "boots", "class_name": "no_boots"},
+            ],
+        },
+    ))
+
+    result = database.analytics_summary(owner_uid="user-a", safety_rules_configured=True)
+    assert result["ppe_detection_count"] == 5
+    assert result["ppe_class_distribution"] == [
+        {"label": "Helmet", "count": 1},
+        {"label": "Vest", "count": 1},
+        {"label": "Gloves", "count": 1},
+        {"label": "Boots", "count": 1},
+        {"label": "Goggles", "count": 1},
+    ]
+    assert result["confirmed_violation_count"] == 2
+    assert result["violation_distribution"] == [
+        {"label": "Missing Gloves", "count": 1},
+        {"label": "Missing Boots", "count": 1},
+    ]
+    assert result["configured_ppe_score_percent"] == 75
+    assert result["resolution_tracking_available"] is True
+    assert result["resolved_violation_count"] == 0
+    assert result["pending_violation_count"] == 2
 
 
 def test_dashboard_and_analytics_surfaces_expose_requested_saved_record_views():
@@ -94,12 +150,12 @@ def test_dashboard_and_analytics_surfaces_expose_requested_saved_record_views():
     analytics = (frontend / "analytics.html").read_text(encoding="utf-8")
     app_script = (frontend / "app.js").read_text(encoding="utf-8")
 
-    for element_id in ("homeAnalyses", "homePeople", "homeViolations", "homeDocuments"):
+    for element_id in ("homeAnalyses", "homeViolations", "homeResolvedViolations", "homeCompliance"):
         assert f'id="{element_id}"' in dashboard
     assert dashboard.count('class="quick-action-card"') == 4
     for chart_id in ("dashboardPpeChart", "dashboardViolationChart", "dashboardHistoryChart"):
         assert f'id="{chart_id}"' in dashboard
-    for element_id in ("metricPeople", "metricAssessments", "metricConfirmedViolations", "metricDocuments"):
+    for element_id in ("metricAnalyses", "metricConfirmedViolations", "metricResolvedViolations", "metricCompliance", "metricPeople", "metricAssessments", "metricDocuments"):
         assert f'id="{element_id}"' in analytics
     assert 'id="confirmedPpeChart"' in analytics
     assert 'requestJson("/api/knowledge/stats")' in app_script

@@ -265,27 +265,38 @@ def run_ppe_inference(media_path: Path, media_type: str) -> dict:
     try:
         with _inference_lock:
             conf_threshold = float(os.getenv("DETECTOR_CONF_THRESHOLD", "0.25"))
-            frame_interval = int(os.getenv("VIDEO_FRAME_INTERVAL", "5"))
-            results = model.predict(
-                source=str(media_path),
-                conf=conf_threshold,
-                classes=list(_selected_class_ids),
-                stream=media_type == "video",
-                verbose=False,
-            )
+            frame_interval = max(1, int(os.getenv("VIDEO_FRAME_INTERVAL", "5")))
+            total_frames = 0
+            if media_type == "video":
+                capture = cv2.VideoCapture(str(media_path))
+                try:
+                    if capture.isOpened():
+                        total_frames = max(0, int(capture.get(cv2.CAP_PROP_FRAME_COUNT)))
+                finally:
+                    capture.release()
+            predict_options = {
+                "source": str(media_path),
+                "conf": conf_threshold,
+                "classes": list(_selected_class_ids),
+                "stream": media_type == "video",
+                "verbose": False,
+            }
+            if media_type == "video":
+                # Pass the stride into the decoder so skipped frames avoid model
+                # inference as well as annotation work.
+                predict_options["vid_stride"] = frame_interval
+            results = model.predict(**predict_options)
             detections = []
             raw_model_detections = []
             annotation_result = None
             annotated_frames = []
-            total_frames = 0
             frames_processed = 0
-            for frame_index, result in enumerate(results):
-                total_frames = frame_index + 1
-                # Apply frame sampling for video to reduce processing load
+            for sample_index, result in enumerate(results):
+                frame_index = sample_index
                 if media_type == "video":
-                    frame_interval = int(os.getenv("VIDEO_FRAME_INTERVAL", "5"))
-                    if frame_interval > 1 and (frame_index % frame_interval) != 0:
-                        continue
+                    frame_index = sample_index * frame_interval
+                    if total_frames <= 0:
+                        total_frames = frame_index + 1
                     frames_processed += 1
                 if media_type == "image":
                     annotation_result = result

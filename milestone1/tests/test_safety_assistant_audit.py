@@ -104,7 +104,7 @@ def test_explicit_ppe_association_states():
         {"class_name": "Person", "confidence": 0.85, "bbox_xyxy": [300.0, 100.0, 400.0, 400.0]},
         # Person 1 has a qualifying helmet (>= 0.70)
         {"class_name": "helmet", "confidence": 0.85, "bbox_xyxy": [120.0, 100.0, 180.0, 160.0]},
-        # Person 2 has a sub-threshold vest (< 0.70)
+        # A valid positive detection stays present below the scoring threshold.
         {"class_name": "vest", "confidence": 0.55, "bbox_xyxy": [310.0, 160.0, 390.0, 300.0]},
         # Explicit missing boots signal on Person 2
         {"class_name": "no_boots", "confidence": 0.75, "bbox_xyxy": [320.0, 350.0, 380.0, 395.0]},
@@ -118,7 +118,7 @@ def test_explicit_ppe_association_states():
 
     p2 = result["person_assessments"][1]
     p2_all_items = {it["item"]: it["status"] for it in p2["all_supported_items"]}
-    assert p2_all_items["vest"] == "detected_below_threshold"
+    assert p2_all_items["vest"] == "present"
     assert p2_all_items["boots"] in ("explicitly_missing", "missing")
 
     # Person 2 has explicit negative detection recorded in violation_details

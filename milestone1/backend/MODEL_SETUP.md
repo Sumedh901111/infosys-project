@@ -30,7 +30,7 @@ Each returned detection contains `class_id`, `class_name`, `confidence` (0 to 1)
 
 The current rule defaults are assumptions for a generic site, not a substitute for the employer's written PPE policy:
 
-- Required items: `helmet,vest` (`VIGILANTAI_REQUIRED_PPE`)
+- Required items: `helmet,vest,gloves,goggles,boots` (`VIGILANTAI_REQUIRED_PPE`)
 - Minimum PPE evidence confidence: `0.70` (`VIGILANTAI_PPE_CONFIDENCE`)
 - Minimum person-box confidence: `0.40` (`VIGILANTAI_PERSON_CONFIDENCE`)
 - Default item weights: equal weights; override with a JSON object in `VIGILANTAI_PPE_WEIGHTS`, for example `{"helmet": 2, "vest": 1}`
@@ -42,10 +42,10 @@ The score is `100 * sum(weights for present required items) / sum(weights for al
 Set configuration in the same terminal before starting FastAPI:
 
 ```bash
-export VIGILANTAI_REQUIRED_PPE="helmet,vest"
+export VIGILANTAI_REQUIRED_PPE="helmet,vest,gloves,goggles,boots"
 export VIGILANTAI_PPE_CONFIDENCE="0.70"
 export VIGILANTAI_PERSON_CONFIDENCE="0.40"
-export VIGILANTAI_PPE_WEIGHTS='{"helmet": 1, "vest": 1}'
+export VIGILANTAI_PPE_WEIGHTS='{"helmet": 1, "vest": 1, "gloves": 1, "goggles": 1, "boots": 1}'
 ```
 
 The assessment is stored once on the analysis record. Existing records are migrated with a nullable assessment field and are not retroactively scored. Analytics counts only saved assessments and exposes score samples, trends, risk bands, and explicit negative-class evidence separately from raw detections.

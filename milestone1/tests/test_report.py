@@ -3,6 +3,7 @@ from uuid import uuid4
 from fastapi.testclient import TestClient
 
 from backend.database import create_analysis, get_analysis
+from backend import database
 from backend.main import app
 import pytest
 from backend import auth
@@ -11,7 +12,26 @@ client = TestClient(app, headers={"Authorization": "Bearer test-admin-token"})
 
 
 @pytest.fixture(autouse=True)
-def setup_auth(monkeypatch):
+def setup_auth(monkeypatch, tmp_path):
+    monkeypatch.setattr(database, "DATABASE_PATH", tmp_path / "reports.sqlite3")
+    monkeypatch.setattr(database, "RESULTS_DIR", tmp_path / "results")
+    monkeypatch.setattr(database, "MEDIA_UPLOAD_DIR", tmp_path / "uploads")
+    monkeypatch.setattr(database, "DOCUMENT_UPLOAD_DIR", tmp_path / "uploads" / "documents")
+    database.initialize_database()
+    for analysis_id, status in (
+        ("4ea8918d20d5466fa40d9f93360f374a", "completed"),
+        ("ce9d6f5aa5314efbae2bea0afe19a9b5", "failed"),
+    ):
+        create_analysis({
+            "analysis_id": analysis_id,
+            "original_filename": "report-test.jpg",
+            "stored_filename": "report-test.jpg",
+            "media_type": "image",
+            "size_bytes": 1,
+            "status": status,
+            "detections": [],
+            "owner_uid": "admin-uid",
+        })
     monkeypatch.setattr(auth, "_firebase_app", object())
     monkeypatch.setattr(auth, "_admin_uid", "admin-uid")
     monkeypatch.setattr(auth, "_init_firebase", lambda: None)
@@ -170,17 +190,16 @@ def test_analytics_page_sections_removed():
     assert "classChart" in html
     assert "ACTIVITY" in html
     assert "activityChart" in html
-    assert "MEDIA MIX" in html
+    assert "MEDIA DISTRIBUTION" in html
     assert "mediaChart" in html
-    assert "JOB STATUS" in html
+    assert "ASSESSMENT STATUS" in html
     assert "statusChart" in html
     assert "MODEL CONFIDENCE" in html
     assert "confidenceChart" in html
     assert "metricAnalyses" in html
-    assert "metricImages" in html
-    assert "metricVideos" in html
-    assert "metricDetections" in html
-    assert "metricFailed" in html
+    assert "metricConfirmedViolations" in html
+    assert "metricResolvedViolations" in html
+    assert "metricCompliance" in html
 
 
 if __name__ == "__main__":

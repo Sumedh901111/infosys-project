@@ -30,6 +30,14 @@ def _init_firebase() -> None:
         if _firebase_app is not None and _admin_uid is not None:
             return
 
+        admin_email = os.environ.get("FIREBASE_ADMIN_EMAIL", "").strip().lower()
+        if not admin_email:
+            _initialisation_error = (
+                "FIREBASE_ADMIN_EMAIL environment variable is not set. Authentication is disabled."
+            )
+            logger.warning(_initialisation_error)
+            return
+
         key_path = os.environ.get("FIREBASE_SA_KEY_PATH", "")
         if not key_path:
             _initialisation_error = (
@@ -83,9 +91,6 @@ def _init_firebase() -> None:
                 )
 
             _firebase_app = firebase_app
-            admin_email = os.environ.get(
-                "FIREBASE_ADMIN_EMAIL", "sumedhbodke8@gmail.com"
-            ).strip().lower()
             admin_uid = fb_auth.get_user_by_email(admin_email, app=firebase_app).uid
             configured_uid = os.environ.get("FIREBASE_ADMIN_UID", "").strip()
             if configured_uid and configured_uid != admin_uid:

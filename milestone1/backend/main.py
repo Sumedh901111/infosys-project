@@ -1,10 +1,12 @@
 
 from pathlib import Path
 from datetime import date
+import os
 import mimetypes
 import json
 import logging
 import re
+from contextlib import asynccontextmanager
 from typing import Literal
 from uuid import uuid4
 
@@ -26,15 +28,18 @@ from backend.database import (
     get_analysis,
     get_document_record,
     get_repository,
+    get_violation_history,
     initialize_database,
     list_analyses,
     list_document_records,
     list_repositories,
+    list_violations,
     ownership_schema_ready,
     register_media_upload,
     update_document_extraction_state,
     update_document_indexed,
     update_document_index_state,
+    update_violation_status,
 )
 from backend.config import DOCUMENT_UPLOAD_DIR, MEDIA_UPLOAD_DIR, PROJECT_DIR
 from backend.auth import get_current_user, is_auth_enabled
@@ -75,9 +80,30 @@ from backend.services.safety_rules import (
 )
 from backend.services.visual_summary import build_visual_summary
 
-app = FastAPI(title="VigilantAI Workplace Safety")
+_production_mode = os.environ.get("VIGILANTAI_ENV", "development").strip().casefold() == "production"
 
-_OPENAPI_PUBLIC_PATHS = {"/api/health", "/api/health/live", "/health", "/api/auth/status"}
+
+@asynccontextmanager
+async def lifespan(_app):
+    try:
+        initialize_database()
+        ensure_document_directories()
+        ensure_vector_store_ready()
+        logger.info("Document intelligence vector store initialised.")
+    except Exception:
+        logger.exception("Document intelligence vector store initialisation failed.")
+    yield
+
+
+app = FastAPI(
+    title="VigilantAI Workplace Safety",
+    docs_url=None if _production_mode else "/docs",
+    redoc_url=None if _production_mode else "/redoc",
+    openapi_url=None if _production_mode else "/openapi.json",
+    lifespan=lifespan,
+)
+
+_OPENAPI_PUBLIC_PATHS = {"/api/health", "/api/health/live", "/api/health/ready", "/health", "/api/auth/status"}
 _OPENAPI_HTTP_METHODS = {"get", "post", "put", "patch", "delete", "options", "head"}
 
 
@@ -126,7 +152,14 @@ logger = logging.getLogger(__name__)
 
 def ensure_vector_store_ready() -> None:
     if not is_ready():
-        init_vector_store(VECTOR_STORE_DIR)
+        try:
+            init_vector_store(VECTOR_STORE_DIR)
+        except Exception as error:
+            logger.exception("The persistent knowledge index could not be opened.")
+            raise HTTPException(
+                status_code=503,
+                detail="Document knowledge services are temporarily unavailable.",
+            ) from error
 
 
 def document_upload_directory() -> Path:
@@ -163,15 +196,9 @@ class RollbackIndexRequest(BaseModel):
     collection_name: str = Field(..., min_length=1, max_length=64)
 
 
-@app.on_event("startup")
-def initialize_document_intelligence():
-    try:
-        initialize_database()
-        ensure_document_directories()
-        ensure_vector_store_ready()
-        logger.info("Document intelligence vector store initialised.")
-    except Exception:
-        logger.exception("Document intelligence vector store initialisation failed.")
+class ViolationResolutionUpdate(BaseModel):
+    status: Literal["pending", "resolved"]
+    remarks: str | None = Field(default=None, max_length=1000)
 
 
 @app.middleware("http")
@@ -204,7 +231,7 @@ async def prevent_frontend_cache(request: Request, call_next):
 @app.middleware("http")
 async def require_api_authentication(request: Request, call_next):
     path = request.url.path
-    public_api_paths = {"/api/health", "/api/health/live", "/api/auth/status", "/api/auth/verify"}
+    public_api_paths = {"/api/health", "/api/health/live", "/api/health/ready", "/api/auth/status", "/api/auth/verify"}
     protected_api = path.startswith("/api/") and path not in public_api_paths
     protected_upload_alias = path == "/upload" and request.method != "GET"
     if protected_api or protected_upload_alias:
@@ -261,6 +288,27 @@ def health():
 def health_live():
     """Fast process liveness check that does not initialize YOLO or external services."""
     return {"status": "ok", "message": "VigilantAI API process is responding"}
+
+
+@app.get("/api/health/ready")
+def health_ready():
+    """Report whether configured production dependencies can serve requests."""
+    checks = {
+        "database": ownership_schema_ready(),
+        "authentication": is_auth_enabled(),
+        "firebase_web_config": all(os.environ.get(name, "").strip() for name in (
+            "FIREBASE_WEB_API_KEY", "FIREBASE_AUTH_DOMAIN", "FIREBASE_PROJECT_ID",
+        )),
+        "ppe_model": bool(detector_status().get("available")),
+        "vector_store": bool(is_ready()),
+        "rag_provider": bool(os.environ.get("GROQ_API_KEY", "").strip()),
+    }
+    ready = all(checks.values())
+    return JSONResponse(
+        {"status": "ready" if ready else "not_ready", "checks": checks},
+        status_code=200 if ready else 503,
+        headers={"Cache-Control": "no-store"},
+    )
 
 
 @app.get("/api/auth/status")
@@ -770,10 +818,17 @@ def results(
     violations: bool | None = None,
     date_from: str | None = Query(None, pattern=r"^\d{4}-\d{2}-\d{2}$"),
     date_to: str | None = Query(None, pattern=r"^\d{4}-\d{2}-\d{2}$"),
-    limit: int = Query(50, ge=1, le=200),
+    resolution_status: str | None = None,
+    violation_category: str | None = None,
+    limit: int = Query(100, ge=1, le=200),
+    offset: int = Query(0, ge=0),
 ):
-    if status not in (None, "completed", "failed", "processing", "pending"):
+    if status not in (None, "completed", "failed", "processing", "pending", "queued"):
         raise HTTPException(status_code=400, detail="Unsupported analysis status.")
+    if resolution_status not in (None, "pending", "resolved"):
+        raise HTTPException(status_code=400, detail="Unsupported violation resolution status.")
+    if violation_category not in (None, "helmet", "vest", "gloves", "goggles", "boots"):
+        raise HTTPException(status_code=400, detail="Unsupported PPE violation category.")
     try:
         if date_from:
             date.fromisoformat(date_from)
@@ -783,15 +838,54 @@ def results(
         raise HTTPException(status_code=400, detail="Dates must use YYYY-MM-DD format.") from error
 
     items = list_analyses(
-        limit=limit,
+        limit=limit + 1,
         status=status,
         media_type=media_type,
         violation=violations,
         date_from=date_from,
         date_to=date_to,
         owner_uid=user_owner_scope(request.state.user),
+        resolution_status=resolution_status,
+        violation_category=violation_category,
+        offset=offset,
     )
-    return {"items": items, "count": len(items)}
+    has_more = len(items) > limit
+    return {"items": items[:limit], "count": min(len(items), limit), "has_more": has_more}
+
+
+@app.get("/api/violations")
+def violations(request: Request, status: str | None = None):
+    if status not in (None, "pending", "resolved"):
+        raise HTTPException(status_code=400, detail="Unsupported violation resolution status.")
+    return {"items": list_violations(owner_uid=user_owner_scope(request.state.user), status=status)}
+
+
+@app.get("/api/violations/{violation_id}/history")
+def violation_resolution_history(violation_id: str, request: Request):
+    history = get_violation_history(violation_id, owner_uid=user_owner_scope(request.state.user))
+    if history is None:
+        raise HTTPException(status_code=404, detail="Violation record not found.")
+    return {"items": history}
+
+
+@app.patch("/api/violations/{violation_id}/status")
+def set_violation_resolution_status(
+    violation_id: str,
+    update: ViolationResolutionUpdate,
+    request: Request,
+):
+    result = update_violation_status(
+        violation_id=violation_id,
+        status=update.status,
+        changed_by=request.state.user["uid"],
+        remarks=update.remarks.strip() if update.remarks else None,
+        owner_uid=user_owner_scope(request.state.user),
+    )
+    if result is None:
+        raise HTTPException(status_code=404, detail="Violation record not found.")
+    if result.get("conflict"):
+        raise HTTPException(status_code=409, detail=f"Violation is already {result['status']}.")
+    return result
 
 
 @app.get("/api/results/{analysis_id}")
@@ -842,8 +936,16 @@ def original_analysis_media(analysis_id: str, request: Request):
     )
 
 
-@app.api_route("/api/analyses/{analysis_id}/report.pdf", methods=["GET", "HEAD"])
-@app.api_route("/api/results/{analysis_id}/report.pdf", methods=["GET", "HEAD"])
+@app.head("/api/analyses/{analysis_id}/report.pdf", include_in_schema=False)
+@app.head("/api/results/{analysis_id}/report.pdf", include_in_schema=False)
+@app.get(
+    "/api/analyses/{analysis_id}/report.pdf",
+    operation_id="analysis_report_pdf_analyses_alias",
+)
+@app.get(
+    "/api/results/{analysis_id}/report.pdf",
+    operation_id="analysis_report_pdf_results_alias",
+)
 async def analysis_report_pdf(analysis_id: str, request: Request):
     record = require_owned_analysis(analysis_id, request.state.user)
 
@@ -1034,6 +1136,19 @@ def analysis_detail_query_page(id: str | None = None):
     # Browser navigation cannot attach Firebase Bearer tokens; the protected
     # data request in initAnalysisDetailPage remains the authorization boundary.
     return FileResponse(FRONTEND_DIR / "analysis-detail.html")
+
+
+@app.get("/firebase-config.json", include_in_schema=False)
+def firebase_web_config():
+    """Serve only the public Firebase web configuration needed by the browser SDK."""
+    config = {
+        "apiKey": os.environ.get("FIREBASE_WEB_API_KEY", "").strip(),
+        "authDomain": os.environ.get("FIREBASE_AUTH_DOMAIN", "").strip(),
+        "projectId": os.environ.get("FIREBASE_PROJECT_ID", "").strip(),
+    }
+    if not all(config.values()):
+        raise HTTPException(status_code=503, detail="Firebase web authentication is not configured.")
+    return JSONResponse(config, headers={"Cache-Control": "no-store"})
 
 
 @app.get("/api/search")

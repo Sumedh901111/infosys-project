@@ -3,7 +3,7 @@ import math
 import os
 import re
 
-DEFAULT_REQUIRED_ITEMS = ("helmet", "vest")
+DEFAULT_REQUIRED_ITEMS = ("helmet", "vest", "gloves", "goggles", "boots")
 DEFAULT_PPE_CONFIDENCE = 0.70
 DEFAULT_PERSON_CONFIDENCE = 0.40
 
@@ -242,6 +242,7 @@ def evaluate_safety(detections: list[dict], media_type: str | dict = "image", co
                 "present": [],
                 "missing": [],
                 "below_threshold": [],
+                "below_threshold_missing": [],
                 "ambiguous": [],
             }
             for item in POSITIVE_CLASSES
@@ -347,6 +348,14 @@ def evaluate_safety(detections: list[dict], media_type: str | dict = "image", co
 
         if not meets_confidence:
             selected["associated"][item_name]["below_threshold"].append(evidence)
+            if evidence_type == "present":
+                # A valid, uniquely associated positive detection is enough to
+                # mark PPE present. The confirmation threshold must not turn a
+                # visible item into an absence finding.
+                selected["associated"][item_name]["present"].append(evidence)
+                selected["observed_ppe"].setdefault(item_name, []).append(evidence)
+            else:
+                selected["associated"][item_name]["below_threshold_missing"].append(evidence)
             continue
 
         if evidence_type == "present":
@@ -376,7 +385,7 @@ def evaluate_safety(detections: list[dict], media_type: str | dict = "image", co
                 is_scored_missing = False
             elif has_present:
                 item_status = "present"
-                reason = "A PPE item detection met the configured confidence threshold and was uniquely associated with this person."
+                reason = "A valid PPE detection was uniquely associated with this person."
                 is_scored_positive = True
                 is_scored_missing = False
             elif has_missing:
@@ -384,6 +393,9 @@ def evaluate_safety(detections: list[dict], media_type: str | dict = "image", co
                 reason = "An explicit no-PPE class detection met the configured confidence threshold and was uniquely associated with this person."
                 is_scored_positive = False
                 is_scored_missing = True
+                # Explicit, uniquely associated negative detections confirm a
+                # violation for any supported PPE category, including items
+                # outside the configured score formula.
                 result["violation_details"].extend(
                     {
                         "person_id": person["person_id"],
@@ -418,6 +430,7 @@ def evaluate_safety(detections: list[dict], media_type: str | dict = "image", co
                 "positive_evidence": signals["present"],
                 "negative_evidence": signals["missing"],
                 "below_threshold_evidence": signals["below_threshold"],
+                "below_threshold_missing_evidence": signals["below_threshold_missing"],
                 "ambiguous_evidence": signals["ambiguous"],
             }
             all_supported_items.append(dict(item_info))

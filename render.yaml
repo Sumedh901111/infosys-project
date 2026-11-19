@@ -6,14 +6,16 @@ services:
     rootDir: milestone1
     buildCommand: pip install -r requirements.txt
     startCommand: uvicorn backend.main:app --host 0.0.0.0 --port $PORT --workers 1
-    healthCheckPath: /api/health/live
+    healthCheckPath: /api/health/ready
     disk:
       name: vigilantai-data
       mountPath: /var/data/vigilantai
       sizeGB: 10
     envVars:
       - key: PYTHON_VERSION
-        value: 3.13.3
+        value: 3.12.16
+      - key: VIGILANTAI_ENV
+        value: production
       - key: VIGILANTAI_DATA_DIR
         value: /var/data/vigilantai
       - key: VIGILANTAI_DATABASE_PATH
@@ -39,6 +41,12 @@ services:
       - key: FIREBASE_ADMIN_EMAIL
         sync: false
       - key: FIREBASE_ADMIN_UID
+        sync: false
+      - key: FIREBASE_WEB_API_KEY
+        sync: false
+      - key: FIREBASE_AUTH_DOMAIN
+        sync: false
+      - key: FIREBASE_PROJECT_ID
         sync: false
       - key: GROQ_API_KEY
         sync: false

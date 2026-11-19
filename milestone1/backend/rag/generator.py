@@ -30,14 +30,9 @@ MAX_CONTEXT_PASSAGES = 3
 MAX_PASSAGE_TOKENS = 1_800
 _MESSAGE_OVERHEAD_TOKENS = 64
 
-try:
-    import tiktoken
-
-    _ENCODER = tiktoken.get_encoding("o200k_base")
-    TOKENIZER_NAME = "o200k_base"
-except (ImportError, LookupError):  # pragma: no cover - environment dependent
-    _ENCODER = None
-    TOKENIZER_NAME = "utf8_byte_upper_bound"
+_ENCODER = None
+_TOKENIZER_INITIALIZED = False
+TOKENIZER_NAME = "utf8_byte_upper_bound"
 
 
 class GroqGenerationError(RuntimeError):
@@ -61,6 +56,18 @@ class GeneratedAnswer(str):
 
 
 def _count_tokens(text: str) -> int:
+    global _ENCODER, _TOKENIZER_INITIALIZED, TOKENIZER_NAME
+    if not _TOKENIZER_INITIALIZED:
+        _TOKENIZER_INITIALIZED = True
+        try:
+            import tiktoken
+
+            _ENCODER = tiktoken.get_encoding("o200k_base")
+            TOKENIZER_NAME = "o200k_base"
+        except Exception:  # offline/missing tokenizer data must not block the app
+            _ENCODER = None
+            TOKENIZER_NAME = "utf8_byte_upper_bound"
+            logger.warning("Tokenizer data is unavailable; using the conservative UTF-8 byte token bound.")
     if _ENCODER is not None:
         return len(_ENCODER.encode(text, disallowed_special=()))
     # Any token sequence cannot contain more tokens than UTF-8 bytes. This is

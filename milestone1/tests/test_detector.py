@@ -92,7 +92,7 @@ def test_video_annotation_records_one_frame_per_sample_and_preserves_duration(mo
         shape = (32, 32, 3)
 
     results = []
-    for _ in range(6):
+    for _ in range(3):
         results.append(SimpleNamespace(
             names=CLASS_NAMES,
             boxes=[Box(0, 0.91), Box(6, 0.95)],
@@ -100,14 +100,20 @@ def test_video_annotation_records_one_frame_per_sample_and_preserves_duration(mo
         ))
 
     class FakeModel:
-        def predict(self, **_kwargs):
+        def predict(self, **kwargs):
+            assert kwargs["vid_stride"] == 2
             return iter(results)
 
     class FakeCapture:
         def __init__(self, _path):
             pass
 
-        def get(self, _prop):
+        def isOpened(self):
+            return True
+
+        def get(self, prop):
+            if prop == detector.cv2.CAP_PROP_FRAME_COUNT:
+                return 6
             return 30.0
 
         def release(self):
@@ -147,3 +153,4 @@ def test_video_annotation_records_one_frame_per_sample_and_preserves_duration(mo
     assert output["video_summary"]["frames_processed"] == 3
     assert output["video_summary"]["person_detections"] == 3
     assert output["video_summary"]["unique_worker_count"] is None
+    assert [item["frame_index"] for item in output["detections"] if item["class_name"] == "Person"] == [0, 2, 4]

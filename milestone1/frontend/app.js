@@ -209,12 +209,36 @@ function initApplicationShell() {
 }
 
 async function requestJson(url, options = {}) {
+    const { timeoutMs, ...fetchOptions } = options;
     let response;
+    let timeoutId;
+    const requestController = Number.isFinite(timeoutMs) && timeoutMs > 0 ? new AbortController() : null;
     try {
-        response = await VigilantAuth.authorizedFetch(url, options);
+        const request = VigilantAuth.authorizedFetch(url, {
+            ...fetchOptions,
+            ...(requestController ? { signal: requestController.signal } : {}),
+        });
+        if (Number.isFinite(timeoutMs) && timeoutMs > 0) {
+            response = await Promise.race([
+                request,
+                new Promise((_, reject) => {
+                    timeoutId = window.setTimeout(() => {
+                        requestController?.abort();
+                        const timeoutError = new Error("The request took too long. Check the server connection and retry.");
+                        timeoutError.name = "TimeoutError";
+                        reject(timeoutError);
+                    }, timeoutMs);
+                }),
+            ]);
+        } else {
+            response = await request;
+        }
     } catch (error) {
+        if (error.name === "TimeoutError") throw error;
         if (error.name === "AuthenticationError") throw error;
         throw new Error("The API could not be reached. Check that the FastAPI server is running.");
+    } finally {
+        if (timeoutId) window.clearTimeout(timeoutId);
     }
 
     if (!response.ok) throw await responseError(response);
@@ -498,7 +522,19 @@ function initHomePage() {
     const tableBody = document.getElementById("recentActivity");
     const emptyState = document.getElementById("recentEmpty");
     const table = document.querySelector(".activity-panel .table-wrap");
+    loadLatestSavedAnalysis();
     loadDashboardMetrics();
+    window.addEventListener("vigilantai-violation-resolution-updated", loadDashboardMetrics);
+    window.addEventListener("focus", loadDashboardMetrics);
+    window.addEventListener("storage", (event) => {
+        if (event.key === "vigilantai-violation-resolution-updated") loadDashboardMetrics();
+    });
+    if ("BroadcastChannel" in window) {
+        const resolutionChannel = new BroadcastChannel("vigilantai-analytics");
+        resolutionChannel.addEventListener("message", (event) => {
+            if (event.data?.type === "violation-resolution-updated") loadDashboardMetrics();
+        });
+    }
     if (!tableBody || !emptyState) return;
 
     requestJson("/api/results?limit=5")
@@ -518,30 +554,170 @@ function initHomePage() {
         });
 }
 
+async function loadLatestSavedAnalysis() {
+    const container = document.getElementById("latestAnalysisContent");
+    if (!container) return;
+    try {
+        const { items = [] } = await requestJson("/api/results?status=completed&limit=1");
+        const record = items.find((item) => item.status === "completed");
+        if (!record) {
+            container.replaceChildren(makeElement("p", "dashboard-latest-placeholder", "No completed PPE analyses have been saved yet."));
+            return;
+        }
+        renderLatestSavedAnalysis(container, record);
+    } catch (error) {
+        container.replaceChildren(makeElement("p", "dashboard-latest-placeholder", `Latest saved analysis could not be loaded: ${error.message}`));
+    }
+}
+
+function renderLatestSavedAnalysis(container, record) {
+    const analysisHref = `/analysis-detail?id=${encodeURIComponent(record.analysis_id)}`;
+    const mediaUrl = `/api/results/${encodeURIComponent(record.analysis_id)}/annotated`;
+    const mediaType = String(record.media_type || "").toLowerCase();
+    const detections = Array.isArray(record.detections) ? record.detections : [];
+    const counts = new Map();
+    detections.forEach((detection) => {
+        const name = String(detection.class_name || "unknown").trim().toLowerCase();
+        counts.set(name, (counts.get(name) || 0) + 1);
+    });
+    const personDetections = counts.get("person") || 0;
+    const ppeDetections = [...counts.entries()]
+        .filter(([name]) => name !== "person" && name !== "none")
+        .reduce((total, [, count]) => total + count, 0);
+    const ppeClasses = {
+        helmet: { label: "Helmet", icon: "helmet" },
+        no_helmet: { label: "Missing helmet signal", icon: "helmet" },
+        vest: { label: "Vest", icon: "shield" },
+        gloves: { label: "Gloves", icon: "gloves" },
+        no_gloves: { label: "Missing gloves signal", icon: "gloves" },
+        boots: { label: "Safety footwear", icon: "footwear" },
+        no_boots: { label: "Missing footwear signal", icon: "footwear" },
+        goggles: { label: "Eye protection", icon: "glasses" },
+        no_goggle: { label: "Missing eye-protection signal", icon: "glasses" },
+    };
+    const iconPaths = {
+        helmet: "<path d='M2 18a1 1 0 0 0 1 1h18a1 1 0 0 0 1-1v-2a2 2 0 0 0-2-2h-1a7 7 0 0 0-14 0H4a2 2 0 0 0-2 2z'/><path d='M12 8v7M5 15h14'/>",
+        shield: "<path d='M12 22s8-4 8-11V5l-8-3-8 3v6c0 7 8 11 8 11Z'/><path d='m9 12 2 2 4-4'/>",
+        gloves: "<path d='M8 13V5a2 2 0 0 1 4 0v6-8a2 2 0 0 1 4 0v8-6a2 2 0 0 1 4 0v9a8 8 0 0 1-8 8h-1a7 7 0 0 1-6-3l-3-5a2 2 0 0 1 3-2l3 3'/>",
+        footwear: "<ellipse cx='8' cy='6' rx='2.5' ry='4' transform='rotate(-15 8 6)'/><ellipse cx='16' cy='18' rx='2.5' ry='4' transform='rotate(-15 16 18)'/>",
+        glasses: "<circle cx='6' cy='15' r='4'/><circle cx='18' cy='15' r='4'/><path d='M10 15h4M2 15l-1-4h5m16 4 1-4h-5'/>",
+    };
+
+    const layout = makeElement("div", "dashboard-latest-layout");
+    const preview = makeElement("div", "dashboard-latest-preview");
+    if (record.annotated_filename) {
+        const media = makeElement(mediaType === "video" ? "video" : "img", "dashboard-latest-media");
+        if (media instanceof HTMLVideoElement) {
+            media.controls = true;
+            media.preload = "metadata";
+            media.playsInline = true;
+            preview.append(media);
+        } else {
+            media.alt = `Annotated PPE analysis of ${record.original_filename || "saved media"}`;
+            media.loading = "lazy";
+            const previewLink = makeElement("a", "dashboard-latest-preview-link");
+            previewLink.href = analysisHref;
+            previewLink.setAttribute("aria-label", `View analysis of ${record.original_filename || "saved media"}`);
+            previewLink.append(media);
+            preview.append(previewLink);
+        }
+        loadAuthenticatedMedia(media, mediaUrl).catch((error) => {
+            if (media.isConnected) preview.replaceChildren(makeElement("p", "dashboard-latest-placeholder", `Annotated preview unavailable: ${error.message}`));
+            revokeDetachedMediaUrls();
+        });
+    } else {
+        preview.append(makeElement("p", "dashboard-latest-placeholder", "Annotated preview is unavailable for this analysis."));
+    }
+
+    const details = makeElement("div", "dashboard-latest-details");
+    details.append(
+        makeElement("strong", "dashboard-latest-filename", record.original_filename || "Saved workplace media"),
+        makeElement("span", "dashboard-latest-meta", `${mediaType ? mediaType.toUpperCase() : "MEDIA"} · ${formatDate(record.created_at)}`),
+        makeElement("span", "dashboard-latest-counts", `${personDetections} person detections · ${ppeDetections} PPE detections${mediaType === "video" ? " · video detections may repeat people across frames" : ""}`),
+    );
+
+    const summary = document.createElement("ul");
+    summary.className = "dashboard-latest-ppe-summary";
+    const ppeEntries = [...counts.entries()].filter(([name]) => name !== "person" && name !== "none");
+    if (ppeEntries.length) {
+        ppeEntries.forEach(([name, count]) => {
+            const category = ppeClasses[name] || { label: name.replaceAll("_", " ").replace(/\b\w/g, (letter) => letter.toUpperCase()), icon: "shield" };
+            const row = document.createElement("li");
+            const icon = document.createElement("span");
+            icon.className = "dashboard-latest-ppe-icon";
+            icon.setAttribute("aria-hidden", "true");
+            icon.innerHTML = `<svg viewBox="0 0 24 24">${iconPaths[category.icon]}</svg>`;
+            row.append(icon, document.createTextNode(`${category.label} ${count}`));
+            summary.append(row);
+        });
+    } else {
+        summary.append(makeElement("li", "dashboard-latest-meta", "No PPE detections saved"));
+    }
+    details.append(summary);
+
+    const assessment = record.safety_assessment;
+    const exceptions = Array.isArray(assessment?.violation_details) ? assessment.violation_details : [];
+    let exceptionMessage = "PPE exception assessment unavailable";
+    let exceptionClass = "dashboard-latest-exception dashboard-latest-exception-unavailable";
+    if (exceptions.length) {
+        exceptionMessage = `${exceptions.length} explicit PPE exception${exceptions.length === 1 ? "" : "s"} recorded`;
+        exceptionClass = "dashboard-latest-exception dashboard-latest-exception-alert";
+    } else if (assessment?.status === "completed") {
+        exceptionMessage = "No explicit PPE exception recorded";
+        exceptionClass = "dashboard-latest-exception";
+    }
+    details.append(makeElement("p", exceptionClass, exceptionMessage));
+
+    const actions = makeElement("div", "dashboard-latest-actions");
+    const viewButton = makeElement("a", "button button-primary button-small", "View analysis");
+    viewButton.href = analysisHref;
+    const reportButton = makeElement("button", "button button-muted button-small", "PDF report");
+    reportButton.type = "button";
+    reportButton.addEventListener("click", () => downloadPdfReport(record.analysis_id, reportButton, "latestAnalysisNotice"));
+    actions.append(viewButton, reportButton);
+    details.append(actions);
+    layout.append(preview, details);
+    container.replaceChildren(layout);
+    revokeDetachedMediaUrls();
+}
+
 async function loadDashboardMetrics() {
-    const [documentsResult, analyticsResult] = await Promise.allSettled([
-        requestJson("/api/knowledge/stats"),
-        requestJson("/api/analytics"),
-    ]);
-    const documentsStats = documentsResult.status === "fulfilled" ? documentsResult.value : null;
+    const [analyticsResult] = await Promise.allSettled([requestJson("/api/analytics")]);
     const analytics = analyticsResult.status === "fulfilled" ? analyticsResult.value : null;
     const values = {
-        homeDocuments: documentsStats?.total_documents,
         homeAnalyses: analytics?.completed_analyses,
-        homePeople: analytics?.total_people_detected,
-        homeViolations: analytics?.safety_rules_configured
-            ? analytics.confirmed_violation_count
-            : "Not configured",
+        homeViolations: analytics?.confirmed_violation_count,
+        homePendingViolations: analytics?.pending_violation_count === undefined
+            ? "Unavailable pending resolution"
+            : `${analytics.pending_violation_count} pending resolution`,
+        homeResolvedViolations: analytics?.resolution_tracking_available ? (analytics.resolved_violation_count ?? 0) : "Unavailable",
+        homeCompliance: analytics?.configured_ppe_score_percent === null || analytics?.configured_ppe_score_percent === undefined
+            ? "No scored people"
+            : `${analytics.configured_ppe_score_percent}%`,
     };
     Object.entries(values).forEach(([id, value]) => {
         const element = document.getElementById(id);
         if (element) element.textContent = value === null || value === undefined ? "Unavailable" : String(value);
     });
-    const failedRequests = [documentsResult, analyticsResult].filter((result) => result.status === "rejected").length;
+    const resolutionContext = document.getElementById("homeResolutionContext");
+    const resolutionProgress = document.getElementById("homeResolutionProgress");
+    if (resolutionContext && resolutionProgress) {
+        const resolved = Number(analytics?.resolved_violation_count || 0);
+        const total = Number(analytics?.confirmed_violation_count || 0);
+        const percentage = Number(analytics?.resolution_percentage || 0);
+        resolutionContext.textContent = total
+            ? `${percentage}% of ${total} confirmed violations`
+            : "No confirmed violations yet";
+        resolutionProgress.style.width = `${Math.max(0, Math.min(100, percentage))}%`;
+        resolutionProgress.parentElement?.setAttribute("aria-valuenow", String(Math.max(0, Math.min(100, percentage))));
+        resolutionProgress.parentElement?.setAttribute("aria-label", `${resolved} of ${total} violations resolved`);
+    }
     const notice = document.getElementById("dashboardMetricsNotice");
-    if (notice && failedRequests) {
+    if (notice && analyticsResult.status === "rejected") {
         notice.hidden = false;
-        notice.textContent = "Some workspace metrics could not be loaded from the API.";
+        notice.textContent = "Saved workplace metrics could not be loaded from the API.";
+    } else if (notice) {
+        notice.hidden = true;
     }
     if (analytics) renderDashboardCharts(analytics);
     else setDashboardChartFailure("Saved analysis charts could not be loaded. Check the API connection and refresh.");
@@ -551,7 +727,7 @@ const dashboardChartInstances = new Map();
 
 function renderDashboardCharts(analytics) {
     const chartNotice = document.getElementById("dashboardChartNotice");
-    const palette = ["#1f64a3", "#167c79", "#5c91bd", "#739c9b", "#8ba4ba", "#5c7e9f", "#9aaebe", "#47738e"];
+    const palette = ["#1f64a3", "#167c79", "#547da8", "#8a6bb0", "#c0832d"];
     const chartSpecs = [
         {
             key: "Ppe",
@@ -568,12 +744,12 @@ function renderDashboardCharts(analytics) {
             type: "bar",
             color: "#b83e46",
             label: "Confirmed violations",
-            context: analytics.safety_rules_configured
-                ? `${analytics.assessed_analyses_count || 0} saved safety assessments`
-                : "Safety rules are not configured.",
-            empty: analytics.safety_rules_configured
+            context: analytics.assessed_analyses_count > 0
+        ? `${analytics.confirmed_violation_count || 0} unique confirmed records across ${analytics.assessed_analyses_count || 0} assessments`
+                : "No saved safety assessments are available.",
+            empty: analytics.assessed_analyses_count > 0
                 ? "No confirmed PPE violations in saved assessments."
-                : "No safety-rule assessment data is available.",
+                : "No saved safety assessments are available.",
         },
         {
             key: "History",
@@ -638,8 +814,8 @@ function renderDashboardCharts(analytics) {
                     tooltip: { callbacks: { label: (item) => `${item.dataset.label}: ${item.parsed.y ?? item.parsed}` } },
                 },
                 scales: {
-                    x: { ticks: { color: "#65758b", maxRotation: 0, autoSkip: true }, grid: { display: false } },
-                    y: { beginAtZero: true, ticks: { color: "#65758b", precision: 0 }, grid: { color: "rgba(101, 117, 139, 0.14)" } },
+                    x: { ticks: { color: "#53657c", maxRotation: 0, autoSkip: true, font: { size: 12 } }, grid: { display: false } },
+                    y: { beginAtZero: true, ticks: { color: "#53657c", precision: 0, font: { size: 12 } }, grid: { color: "rgba(101, 117, 139, 0.14)" } },
                 },
             },
         }));
@@ -948,10 +1124,18 @@ async function initWorkflowPage() {
         panel.hidden = false;
         const heading = makeElement("h2", "", `Analysis ${data.analysis_id} · ${data.status}`);
         const created = makeElement("p", "muted-copy", `Submitted ${formatDate(data.created_at)}`);
+        const friendlyStepNames = {
+            "Media upload": "Upload media",
+            "File validation": "Validate media",
+            "Media decoding": "Prepare media for review",
+            "YOLOv8 PPE inference": "Identify people and available PPE",
+            "Safety-rule evaluation": "Assess PPE exception indicators",
+            "Persist analysis record": "Save analysis results",
+        };
         const steps = document.createElement("ol");
         data.steps.forEach((step) => {
             const item = document.createElement("li");
-            item.append(makeElement("span", "", step.name), makeElement("span", `status-tag ${step.status}`, step.status));
+            item.append(makeElement("span", "", friendlyStepNames[step.name] || "Analysis progress"), makeElement("span", `status-tag ${step.status}`, step.status));
             steps.append(item);
         });
         panel.replaceChildren(heading, created, steps);
@@ -973,21 +1157,50 @@ async function initResultsPage() {
     const statusFilter = document.getElementById("filterStatus");
     const mediaFilter = document.getElementById("filterMedia");
     const violationFilter = document.getElementById("filterViolations");
+    const resolutionFilter = document.getElementById("filterResolutionStatus");
+    const categoryFilter = document.getElementById("filterViolationCategory");
     const fromFilter = document.getElementById("filterFrom");
     const toFilter = document.getElementById("filterTo");
     const refreshButton = document.getElementById("refreshResults");
+    const previousPageButton = document.getElementById("resultsPrevious");
+    const nextPageButton = document.getElementById("resultsNext");
+    const pageStatus = document.getElementById("resultsPageStatus");
+    const retryButton = document.getElementById("retryResults");
+    const uploadLink = emptyState.querySelector('a[href="/upload"]');
+    const pageSize = 100;
+    let currentOffset = 0;
+    let requestVersion = 0;
     const summaryReportButton = document.getElementById("downloadSummaryReport");
     summaryReportButton?.addEventListener("click", () => downloadWorkplaceSummaryPdf(summaryReportButton));
+    const initialFilters = new URLSearchParams(window.location.search);
+    const initialStatus = initialFilters.get("status");
+    if (["completed", "failed", "processing", "pending", "queued"].includes(initialStatus) && statusFilter) statusFilter.value = initialStatus;
+    const initialViolationFilter = initialFilters.get("violations");
+    if (["true", "false"].includes(initialViolationFilter) && violationFilter) violationFilter.value = initialViolationFilter;
+    const initialResolutionStatus = initialFilters.get("resolution_status");
+    if (["pending", "resolved"].includes(initialResolutionStatus) && resolutionFilter) resolutionFilter.value = initialResolutionStatus;
+    const initialViolationCategory = initialFilters.get("violation_category");
+    if (["helmet", "vest", "gloves", "goggles", "boots"].includes(initialViolationCategory) && categoryFilter) categoryFilter.value = initialViolationCategory;
 
     async function load() {
-        const query = new URLSearchParams({ limit: "200" });
+        const activeRequest = ++requestVersion;
+        const query = new URLSearchParams({ limit: String(pageSize), offset: String(currentOffset) });
         if (statusFilter.value) query.set("status", statusFilter.value);
         if (mediaFilter.value) query.set("media_type", mediaFilter.value);
         if (violationFilter.value) query.set("violations", violationFilter.value);
+        if (resolutionFilter?.value) query.set("resolution_status", resolutionFilter.value);
+        if (categoryFilter?.value) query.set("violation_category", categoryFilter.value);
         if (fromFilter.value) query.set("date_from", fromFilter.value);
         if (toFilter.value) query.set("date_to", toFilter.value);
+        if (pageStatus) pageStatus.textContent = "Loading saved analyses…";
+        if (retryButton) {
+            retryButton.hidden = true;
+            retryButton.disabled = true;
+        }
+        emptyState.hidden = true;
         try {
-            const { items } = await requestJson(`/api/results?${query}`);
+            const { items, has_more: hasMore } = await requestJson(`/api/results?${query}`, { timeoutMs: 20000 });
+            if (activeRequest !== requestVersion) return;
             const annotatedMedia = [];
             tableBody.replaceChildren(...items.map((record) => {
                 const row = document.createElement("tr");
@@ -995,8 +1208,10 @@ async function initResultsPage() {
                     makeElement("td", "file-cell", record.original_filename),
                     makeElement("td", "", record.media_type),
                     makeElement("td", "", formatDate(record.created_at)),
-                    makeElement("td", "", record.status),
+                    makeElement("td", "", ""),
                 );
+                const statusCell = row.lastElementChild;
+                statusCell.append(makeElement("span", `status-tag ${record.status || ""}`, record.status || "Unknown"));
                 const detectionCell = makeElement("td", "detection-output");
                 const detections = Array.isArray(record.detections) ? record.detections : [];
                 if (record.status !== "completed") {
@@ -1036,6 +1251,58 @@ async function initResultsPage() {
                 }
                 row.append(detectionCell);
 
+                const violationCell = makeElement("td", "report-violations-cell");
+                const violationDetails = Array.isArray(record.safety_assessment?.violation_details)
+                    ? record.safety_assessment.violation_details
+                    : [];
+                const visibleViolationDetails = violationDetails.filter((violation) => {
+                    const statusMatches = !resolutionFilter?.value || (violation.resolution_status || "pending") === resolutionFilter.value;
+                    const categoryMatches = !categoryFilter?.value || String(violation.item || "").toLowerCase() === categoryFilter.value;
+                    return statusMatches && categoryMatches;
+                });
+                const uniqueViolations = new Map();
+                visibleViolationDetails.forEach((violation) => {
+                    const key = violation.violation_id || `${violation.person_id || "person"}:${String(violation.item || "").toLowerCase()}`;
+                    if (!uniqueViolations.has(key)) uniqueViolations.set(key, violation);
+                });
+                if (!uniqueViolations.size) {
+                    const assessmentStatus = record.safety_assessment?.status;
+                    if (record.status !== "completed" || !record.safety_assessment) {
+                        violationCell.textContent = "Assessment unavailable";
+                    } else if (assessmentStatus === "insufficient_data") {
+                        violationCell.textContent = "PPE status is not confirmed in this analysis";
+                    } else if (assessmentStatus === "not_available") {
+                        violationCell.textContent = "Safety assessment not available for this media";
+                    } else {
+                        const people = Array.isArray(record.safety_assessment.person_assessments)
+                            ? record.safety_assessment.person_assessments
+                            : [];
+                        const reason = people.map((person) => {
+                            const states = (person.all_supported_items || person.assessed_items || []).map((item) => `${item.item}: ${item.status === "present" ? "SAFE" : ["missing", "explicitly_missing"].includes(item.status) ? "VIOLATION" : "Status not confirmed"}`);
+                            return `${person.person_id || "Person"} — ${states.join(", ") || person.status || "assessment unavailable"}`;
+                        }).join(" · ");
+                        violationCell.textContent = reason
+                            ? `No confirmed violations. Assessment: ${reason}`
+                            : "No confirmed missing-PPE evidence saved";
+                    }
+                } else {
+                    uniqueViolations.forEach((violation) => {
+                        const summary = makeElement("div", "report-violation-summary");
+                        const categoryLabel = {
+                            helmet: "Helmet", vest: "Vest", gloves: "Gloves", goggles: "Goggles", boots: "Boots",
+                        }[String(violation.item || "").toLowerCase()] || "PPE";
+                        summary.append(
+                            makeElement("span", "", `${violation.person_id || "Person"} · Missing ${categoryLabel}`),
+                            makeElement("span", `resolution-badge resolution-${violation.resolution_status || "pending"}`, violation.resolution_status === "resolved" ? "Resolved" : "Pending"),
+                        );
+                        violationCell.append(summary);
+                    });
+                    const manageLink = makeElement("a", "text-link", "Manage violations");
+                    manageLink.href = `/analysis-detail?id=${encodeURIComponent(record.analysis_id)}`;
+                    violationCell.append(manageLink);
+                }
+                row.append(violationCell);
+
                 const annotatedCell = makeElement("td", "annotated-cell");
                 if (record.annotated_filename) {
                     const mediaUrl = `/api/results/${encodeURIComponent(record.analysis_id)}/annotated`;
@@ -1070,16 +1337,13 @@ async function initResultsPage() {
                 }
                 row.append(annotatedCell);
                 const reportCell = makeElement("td", "report-cell");
-                // Only show PDF Report button for image analyses
-                if (record.media_type !== "video") {
-                    const reportBtn = makeElement("button", "button button-muted button-small", "PDF Report");
-                    reportBtn.type = "button";
-                    reportBtn.title = `Download PDF Report for ${record.original_filename}`;
-                    reportBtn.addEventListener("click", () => {
-                        downloadPdfReport(record.analysis_id, reportBtn, "resultsNotice");
-                    });
-                    reportCell.append(reportBtn);
-                }
+                const reportBtn = makeElement("button", "button button-muted button-small", "PDF Report");
+                reportBtn.type = "button";
+                reportBtn.title = `Download PDF Report for ${record.original_filename}`;
+                reportBtn.addEventListener("click", () => {
+                    downloadPdfReport(record.analysis_id, reportBtn, "resultsNotice");
+                });
+                reportCell.append(reportBtn);
                 row.append(reportCell);
 
                 const linkCell = makeElement("td");
@@ -1117,22 +1381,157 @@ async function initResultsPage() {
                     });
             });
             emptyState.hidden = items.length > 0;
+            emptyState.removeAttribute("role");
+            emptyState.querySelector("h2").textContent = "No report records";
+            emptyState.querySelector("p").textContent = "No saved analyses match these filters. Upload media to create a reportable record.";
+            if (retryButton) retryButton.hidden = true;
+            if (uploadLink) uploadLink.hidden = false;
+            previousPageButton.disabled = currentOffset === 0;
+            nextPageButton.disabled = !hasMore;
+            pageStatus.textContent = items.length
+                ? `Showing records ${currentOffset + 1}–${currentOffset + items.length}${hasMore ? " · more available" : " · end of records"}`
+                : "No records on this page";
         } catch (error) {
+            if (activeRequest !== requestVersion) return;
             tableBody.replaceChildren();
             revokeDetachedMediaUrls();
             emptyState.hidden = false;
-            emptyState.querySelector("h2").textContent = "Results could not be loaded";
-            emptyState.querySelector("p").textContent = error.message;
+            emptyState.setAttribute("role", "alert");
+            emptyState.querySelector("h2").textContent = "Reports could not be loaded";
+            emptyState.querySelector("p").textContent = error.message || "The saved analysis records could not be retrieved.";
+            if (retryButton) retryButton.hidden = false;
+            if (uploadLink) uploadLink.hidden = true;
+            previousPageButton.disabled = currentOffset === 0;
+            nextPageButton.disabled = true;
+            pageStatus.textContent = "Saved records are unavailable";
+        } finally {
+            if (activeRequest === requestVersion && retryButton) retryButton.disabled = false;
         }
     }
 
-    statusFilter.addEventListener("change", load);
-    mediaFilter.addEventListener("change", load);
-    violationFilter.addEventListener("change", load);
-    fromFilter.addEventListener("change", load);
-    toFilter.addEventListener("change", load);
+    const filters = [statusFilter, mediaFilter, violationFilter, resolutionFilter, categoryFilter, fromFilter, toFilter];
+    filters.forEach((filter) => filter?.addEventListener("change", () => {
+        currentOffset = 0;
+        load();
+    }));
+    previousPageButton.addEventListener("click", () => {
+        currentOffset = Math.max(0, currentOffset - pageSize);
+        load();
+    });
+    nextPageButton.addEventListener("click", () => {
+        currentOffset += pageSize;
+        load();
+    });
     refreshButton.addEventListener("click", load);
+    retryButton?.addEventListener("click", load);
+    window.addEventListener("vigilantai-violation-resolution-updated", load);
+    if ("BroadcastChannel" in window) {
+        const resolutionChannel = new BroadcastChannel("vigilantai-analytics");
+        resolutionChannel.addEventListener("message", (event) => {
+            if (event.data?.type === "violation-resolution-updated") load();
+        });
+    }
+    window.addEventListener("storage", (event) => {
+        if (event.key === "vigilantai-violation-resolution-updated") load();
+    });
     await load();
+}
+
+function broadcastViolationResolutionChanged() {
+    try {
+        if ("BroadcastChannel" in window) {
+            const channel = new BroadcastChannel("vigilantai-analytics");
+            channel.postMessage({ type: "violation-resolution-updated" });
+            channel.close();
+        }
+        localStorage.setItem("vigilantai-violation-resolution-updated", String(Date.now()));
+        window.dispatchEvent(new CustomEvent("vigilantai-violation-resolution-updated"));
+    } catch {
+        // The current view is already updated; browser storage can be unavailable.
+    }
+}
+
+function renderViolationResolutionDetails(panel, violations, analysisId) {
+    panel.replaceChildren(makeElement("h3", "", `Confirmed PPE Violations (${violations.length})`));
+    const seen = new Set();
+    const uniqueViolations = violations.filter((violation) => {
+        const key = violation.violation_id || `${violation.person_id || "person"}:${String(violation.item || "").toLowerCase()}`;
+        if (seen.has(key)) return false;
+        seen.add(key);
+        return true;
+    });
+    uniqueViolations.forEach((violation) => {
+        const card = makeElement("article", "violation-resolution-card");
+        const header = makeElement("div", "violation-resolution-header");
+        header.append(
+            makeElement("strong", "", `${violation.person_id || "Person"} · Missing ${violation.item || "PPE"}`),
+            makeElement("span", `resolution-badge resolution-${violation.resolution_status || "pending"}`, violation.resolution_status === "resolved" ? "Resolved" : "Pending"),
+        );
+        card.append(header, makeElement("p", "muted-copy", `${violation.class_name || "Explicit missing-PPE signal"} · ${Number.isFinite(Number(violation.confidence)) ? `${(Number(violation.confidence) * 100).toFixed(1)}% confidence` : "confidence unavailable"}`));
+        if (violation.resolved_at) card.append(makeElement("p", "violation-resolution-meta", `Resolved ${formatDate(violation.resolved_at)}${violation.resolved_by ? ` · by ${violation.resolved_by}` : ""}`));
+        if (violation.resolution_remarks) card.append(makeElement("p", "violation-resolution-remarks", violation.resolution_remarks));
+
+        const actions = makeElement("div", "violation-resolution-actions");
+        const action = makeElement("button", violation.resolution_status === "resolved" ? "button button-muted button-small" : "button button-primary button-small", violation.resolution_status === "resolved" ? "Reopen violation" : "Mark as resolved");
+        action.type = "button";
+        action.disabled = !violation.violation_id;
+        action.title = violation.violation_id ? "Update this saved violation's resolution status" : "Resolution tracking is unavailable for this legacy entry";
+        action.addEventListener("click", async () => {
+            const nextStatus = violation.resolution_status === "resolved" ? "pending" : "resolved";
+            const verb = nextStatus === "resolved" ? "mark this PPE violation as resolved" : "reopen this PPE violation";
+            if (!window.confirm(`Are you sure you want to ${verb}?`)) return;
+            const remarks = window.prompt("Optional resolution remarks:", "");
+            if (remarks === null) return;
+            action.disabled = true;
+            const originalText = action.textContent;
+            action.textContent = nextStatus === "resolved" ? "Resolving…" : "Reopening…";
+            try {
+                const updated = await requestJson(`/api/violations/${encodeURIComponent(violation.violation_id)}/status`, {
+                    method: "PATCH",
+                    headers: { "Content-Type": "application/json" },
+                    body: JSON.stringify({ status: nextStatus, remarks: remarks.trim() || null }),
+                });
+                Object.assign(violation, {
+                    resolution_status: updated.status,
+                    resolved_at: updated.resolved_at,
+                    resolved_by: updated.resolved_by,
+                    resolution_remarks: updated.remarks,
+                });
+                broadcastViolationResolutionChanged();
+                renderViolationResolutionDetails(panel, violations, analysisId);
+            } catch (error) {
+                action.disabled = false;
+                action.textContent = originalText;
+                setNotice(document.getElementById("detailError"), error.message, true);
+            }
+        });
+        actions.append(action);
+
+        const history = document.createElement("details");
+        history.className = "violation-history-details";
+        const historySummary = document.createElement("summary");
+        historySummary.textContent = "Resolution history";
+        const historyList = document.createElement("ul");
+        history.append(historySummary, historyList);
+        history.addEventListener("toggle", async () => {
+            if (!history.open || history.dataset.loaded) return;
+            history.dataset.loaded = "true";
+            try {
+                const { items = [] } = await requestJson(`/api/violations/${encodeURIComponent(violation.violation_id)}/history`);
+                historyList.replaceChildren(...items.map((entry) => makeElement(
+                    "li",
+                    "",
+                    `${entry.previous_status ? `${entry.previous_status} → ` : ""}${entry.new_status} · ${formatDate(entry.changed_at)} · ${entry.changed_by}${entry.remarks ? ` · ${entry.remarks}` : ""}`,
+                )));
+                if (!items.length) historyList.append(makeElement("li", "", "No status changes recorded."));
+            } catch (error) {
+                history.dataset.loaded = "";
+                historyList.replaceChildren(makeElement("li", "", error.message));
+            }
+        });
+        card.append(actions, history);
+        panel.append(card);
+    });
 }
 
 async function initAnalysisDetailPage() {
@@ -1163,13 +1562,10 @@ async function initAnalysisDetailPage() {
 
         const downloadReportBtn = document.getElementById("downloadReportBtn");
         if (downloadReportBtn) {
-            if (record.media_type !== "video") {
-                downloadReportBtn.addEventListener("click", () => {
-                    downloadPdfReport(record.analysis_id, downloadReportBtn, "detailError");
-                });
-            } else {
-                downloadReportBtn.hidden = true;
-            }
+            downloadReportBtn.hidden = false;
+            downloadReportBtn.addEventListener("click", () => {
+                downloadPdfReport(record.analysis_id, downloadReportBtn, "detailError");
+            });
         }
 
         const detections = Array.isArray(record.detections) ? record.detections : [];
@@ -1313,19 +1709,24 @@ async function initAnalysisDetailPage() {
                     const article = makeElement("article", "person-safety-card");
                     const scoreText = Number.isFinite(person.safety_score)
                         ? `${Number(person.safety_score).toFixed(1)} / 100`
-                        : "Insufficient data";
+                        : "Not scored";
                     article.append(
                         makeElement("h3", "", `${person.person_id || "Person"} · ${scoreText}`),
-                        makeElement("p", "muted-copy", `Risk: ${person.risk_level || "insufficient data"} · Detection confidence: ${person.person_confidence ?? "unavailable"}`),
+                        makeElement("p", "muted-copy", `Risk: ${person.risk_level === "insufficient_data" ? "not confirmed" : (person.risk_level || "not confirmed")} · Detection confidence: ${person.person_confidence ?? "unavailable"}`),
                         makeElement("p", "muted-copy", `Person box [x1, y1, x2, y2]: ${Array.isArray(person.person_bbox_xyxy) ? person.person_bbox_xyxy.join(", ") : "unavailable"}`),
                     );
                     if (person.score_basis) article.append(makeElement("p", "muted-copy", person.score_basis));
 
                     const itemList = document.createElement("ul");
-                    (person.assessed_items || []).forEach((item) => {
+                    (person.all_supported_items || person.assessed_items || []).forEach((item) => {
                         const itemRow = document.createElement("li");
-                        itemRow.append(makeElement("strong", "", `${item.item}: ${item.status}`));
-                        itemRow.append(makeElement("span", "", item.reason || "No explanation was saved."));
+                        const itemStatus = item.status === "present" ? "SAFE – PPE detected"
+                            : ["missing", "explicitly_missing"].includes(item.status) ? "VIOLATION – PPE missing"
+                            : "Status not confirmed";
+                        itemRow.append(makeElement("strong", "", `${item.item}: ${itemStatus}`));
+                        if (itemStatus !== "Status not confirmed" && item.reason) {
+                            itemRow.append(makeElement("span", "", item.reason));
+                        }
                         const evidence = [...(item.positive_evidence || []), ...(item.negative_evidence || [])];
                         evidence.forEach((entry) => {
                             itemRow.append(makeElement(
@@ -1341,7 +1742,7 @@ async function initAnalysisDetailPage() {
                 }));
                 personList.hidden = false;
             } else {
-                assessmentEmpty.textContent = assessment.message || "Insufficient data: no identifiable person was available for this assessment.";
+                assessmentEmpty.textContent = "No person was available for a PPE assessment.";
                 assessmentEmpty.hidden = false;
             }
 
@@ -1350,20 +1751,13 @@ async function initAnalysisDetailPage() {
                 : [];
             if (violations.length) {
                 violationPanel.hidden = false;
-                violationPanel.append(makeElement("h3", "", "Explicit model-indicated PPE exceptions"));
-                violations.forEach((violation) => {
-                    violationPanel.append(makeElement(
-                        "p",
-                        "notice error",
-                        `${violation.person_id}: ${violation.class_name} for ${violation.item} · ${Number.isFinite(violation.confidence) ? `${(violation.confidence * 100).toFixed(1)}%` : "confidence unavailable"} · box ${Array.isArray(violation.bbox_xyxy) ? violation.bbox_xyxy.join(", ") : "unavailable"}`,
-                    ));
-                });
+                renderViolationResolutionDetails(violationPanel, violations, record.analysis_id);
             } else if (assessment.status === "completed") {
                 violationPanel.hidden = false;
                 violationPanel.append(makeElement(
                     "p",
                     "muted-copy",
-                    "No explicit missing-PPE class detections met the configured evidence rule. This is not proof that all PPE was worn; undetected items are not treated as violations.",
+                    "No confirmed missing-PPE detections are saved for this analysis.",
                 ));
             }
         }
@@ -1399,7 +1793,14 @@ async function initAnalyticsPage() {
     if (!refreshButton || !applyButton) return;
 
     const chartInstances = new Map();
-    const palette = ["#1f64a3", "#167c79", "#5c91bd", "#739c9b", "#8ba4ba", "#5c7e9f", "#9aaebe", "#47738e", "#78a99d", "#a2afbd"];
+    const palette = ["#1f64a3", "#167c79", "#547da8", "#8a6bb0", "#c0832d"];
+    const categoryColors = {
+        "Helmet": "#1f64a3",
+        "Vest": "#167c79",
+        "Gloves": "#547da8",
+        "Boots": "#8a6bb0",
+        "Goggles": "#c0832d",
+    };
     const statusColors = {
         completed: "#238269",
         failed: "#b83e46",
@@ -1447,11 +1848,19 @@ async function initAnalyticsPage() {
                 legend: {
                     display: isDonut,
                     position: "bottom",
-                    labels: { color: "#c4d0ce", padding: 16, usePointStyle: true, boxWidth: 8 },
+                    labels: { color: "#43546b", padding: 14, usePointStyle: true, boxWidth: 9, font: { size: 13 } },
                 },
                 tooltip: {
                     callbacks: {
-                        label: (item) => `${item.label || item.dataset.label}: ${item.parsed.y ?? item.parsed}`,
+                        label: (item) => {
+                            const value = Number(item.parsed.y ?? item.parsed);
+                            if (isDonut) {
+                                const total = item.dataset.data.reduce((sum, current) => sum + Number(current || 0), 0);
+                                const share = total ? ` (${(value * 100 / total).toFixed(1)}%)` : "";
+                                return `${item.label || item.dataset.label}: ${value}${share}`;
+                            }
+                            return `${item.label || item.dataset.label}: ${value}`;
+                        },
                     },
                 },
             },
@@ -1459,13 +1868,13 @@ async function initAnalyticsPage() {
         if (!isDonut) {
             options.scales = {
                 x: {
-                    ticks: { color: "#b4c1bf", maxRotation: 0, autoSkip: true },
-                    grid: { color: "rgba(157, 179, 175, 0.12)" },
+                    ticks: { color: "#43546b", maxRotation: 0, autoSkip: true, font: { size: 13 } },
+                    grid: { color: "rgba(90, 112, 139, 0.12)" },
                 },
                 y: {
                     beginAtZero: true,
-                    ticks: { color: "#b4c1bf", precision: 0 },
-                    grid: { color: "rgba(157, 179, 175, 0.12)" },
+                    ticks: { color: "#43546b", precision: 0, font: { size: 13 } },
+                    grid: { color: "rgba(90, 112, 139, 0.12)" },
                 },
             };
         }
@@ -1538,16 +1947,17 @@ async function initAnalyticsPage() {
             }
             refreshClassOptions(data.available_detection_classes || []);
             document.getElementById("metricAnalyses").textContent = data.completed_analyses;
-            document.getElementById("metricImages").textContent = data.images_analyzed;
-            document.getElementById("metricVideos").textContent = data.videos_analyzed;
-            document.getElementById("metricDetections").textContent = data.total_detections;
-            document.getElementById("metricFailed").textContent = data.failed_analyses;
+            document.getElementById("metricConfirmedViolations").textContent = data.confirmed_violation_count;
+            document.getElementById("metricPendingViolations").textContent = `${data.pending_violation_count ?? "Unavailable"} pending resolution`;
+            document.getElementById("metricResolvedViolations").textContent = data.resolution_tracking_available
+                ? (data.resolved_violation_count ?? 0)
+                : "Unavailable";
+            document.getElementById("metricCompliance").textContent = data.configured_ppe_score_percent === null || data.configured_ppe_score_percent === undefined
+                ? "No scored people"
+                : `${data.configured_ppe_score_percent}%`;
             document.getElementById("metricPeople").textContent = data.total_people_detected ?? "Unavailable";
             document.getElementById("metricAssessments").textContent = data.assessed_analyses_count ?? "Unavailable";
-            document.getElementById("metricConfirmedViolations").textContent = data.safety_rules_configured
-                ? data.confirmed_violation_count
-                : "Not configured";
-            document.getElementById("metricMeanScore").textContent = data.mean_person_score ?? "No scored people";
+            document.getElementById("metricScoredPeople").textContent = data.scored_person_count ?? "Unavailable";
             document.getElementById("analyticsFilterSummary").textContent =
                 `${data.filtered_analysis_count} matching saved analyses · ${data.completed_analyses} completed · ${data.failed_analyses} failed`;
             libraryNotice.hidden = Boolean(window.Chart);
@@ -1560,7 +1970,7 @@ async function initAnalyticsPage() {
                 "bar",
                 chartContext(data, `${data.ppe_detection_count} PPE detections across ${completedContext}`),
                 "No matching saved PPE detections for these filters.",
-                palette,
+                data.ppe_class_distribution.map((item) => categoryColors[item.label] || palette[0]),
                 "Detections",
             );
             renderChart(
@@ -1569,9 +1979,9 @@ async function initAnalyticsPage() {
                 data.violation_distribution.map((item) => item.count),
                 "bar",
                 chartContext(data, `${data.confirmed_violation_count || 0} confirmed PPE violations in saved assessments`),
-                data.safety_rules_configured
+                data.assessed_analyses_count > 0
                     ? "No confirmed PPE violations in saved assessments."
-                    : "No safety-rule assessment data is available.",
+                    : "No saved safety assessments are available.",
                 ["#b83e46"],
                 "Confirmed violations",
             );
@@ -1587,12 +1997,12 @@ async function initAnalyticsPage() {
             );
             renderChart(
                 "media",
-                data.media_distribution.map((item) => item.label),
+                data.media_distribution.map((item) => item.label === "image" ? "Images" : "Videos"),
                 data.media_distribution.map((item) => item.count),
                 "doughnut",
-                chartContext(data, completedContext),
+                chartContext(data, `${data.images_analyzed} images · ${data.videos_analyzed} videos`),
                 "No completed image or video analyses for these filters.",
-                ["#4bd8ba", "#f2b45f"],
+                ["#1f64a3", "#167c79"],
                 "Completed analyses",
             );
             renderChart(
@@ -1637,7 +2047,7 @@ async function initAnalyticsPage() {
     if ("BroadcastChannel" in window) {
         const channel = new BroadcastChannel("vigilantai-analytics");
         channel.addEventListener("message", (event) => {
-            if (event.data?.type === "analysis-saved") load();
+            if (["analysis-saved", "violation-resolution-updated"].includes(event.data?.type)) load();
         });
     }
     window.addEventListener("storage", (event) => {
@@ -1784,8 +2194,8 @@ function renderPolicyResults(data, container, originalPreviewUrl) {
             cardHeader.style.marginBottom = "8px";
 
             const pId = makeElement("strong", "", person.person_id || "Person");
-            const rawRisk = person.risk_level || "insufficient_data";
-            const riskLabel = rawRisk === "insufficient_data" ? "Insufficient Evidence" : `${rawRisk} Risk`;
+            const rawRisk = person.risk_level || "unconfirmed";
+            const riskLabel = rawRisk === "insufficient_data" ? "Status not confirmed" : `${rawRisk} Risk`;
             const riskBadge = makeElement("span", `risk-tag risk-${rawRisk}`, riskLabel);
             cardHeader.append(pId, riskBadge);
 
@@ -1796,22 +2206,19 @@ function renderPolicyResults(data, container, originalPreviewUrl) {
 
             const scoreText = Number.isFinite(person.safety_score)
                 ? `${scoreLabel}: ${Number(person.safety_score).toFixed(1)}% (Assessed items: ${personItemsStr})`
-                : `${scoreLabel}: Insufficient Data (Not Scored — requires unambiguous evidence for: ${personItemsStr})`;
+                : `${scoreLabel}: Not scored — visual status is not confirmed for: ${personItemsStr}`;
             const scoreP = makeElement("p", "muted-copy", scoreText);
             scoreP.style.fontWeight = "600";
             scoreP.style.color = Number.isFinite(person.safety_score) ? "var(--text-primary, #e2e8f0)" : "var(--text-muted, #64748b)";
 
             const itemsList = document.createElement("ul");
-            (person.assessed_items || []).forEach((item) => {
+            (person.all_supported_items || person.assessed_items || []).forEach((item) => {
                 const li = document.createElement("li");
-                let statusLabel = item.status;
-                if (item.status === "present") statusLabel = "Present (Confirmed detection)";
-                else if (item.status === "missing") statusLabel = "Missing (Explicit no-PPE detection)";
-                else if (item.status === "insufficient_evidence") statusLabel = "Insufficient Evidence (Absence is not a violation)";
-                else if (item.status === "conflicting_evidence") statusLabel = "Conflicting Evidence";
+                const statusLabel = item.status === "present" ? "SAFE – PPE detected"
+                    : ["missing", "explicitly_missing"].includes(item.status) ? "VIOLATION – PPE missing"
+                    : "Status not confirmed";
 
                 li.append(makeElement("strong", "", `${item.item}: ${statusLabel}`));
-                if (item.reason) li.append(makeElement("span", "", item.reason));
                 itemsList.append(li);
             });
 
@@ -1820,7 +2227,7 @@ function renderPolicyResults(data, container, originalPreviewUrl) {
         });
         visionSection.append(personGrid);
     } else {
-        visionSection.append(makeElement("p", "muted-copy", assessment.message || "No individual person detections met the confidence threshold."));
+        visionSection.append(makeElement("p", "muted-copy", "No person was available for a PPE assessment."));
     }
 
     const violationSection = document.createElement("section");
@@ -2681,7 +3088,7 @@ async function initSafetyAssistantPage() {
                         const heading = document.createElement("h3");
                         const score = Number.isFinite(person.safety_score)
                             ? ` · ${person.safety_score.toFixed(1)}% Configured PPE Score`
-                            : " · Score Withheld (Insufficient positive evidence)";
+                            : " · Score unavailable";
                         heading.textContent = `${person.person_id || "Worker"}${score}`;
                         card.append(heading);
 
@@ -2706,7 +3113,9 @@ async function initSafetyAssistantPage() {
                                 pill.textContent = rawStatus.replaceAll("_", " ");
                                 const reason = document.createElement("span");
                                 reason.className = "assistant-source-location";
-                                reason.textContent = item.reason || "";
+                                reason.textContent = item.status === "present" || ["missing", "explicitly_missing"].includes(item.status)
+                                    ? (item.reason || "")
+                                    : "Status not confirmed.";
                                 row.append(itemLabel, pill, reason);
                                 table.append(row);
                             });
@@ -2735,7 +3144,7 @@ async function initSafetyAssistantPage() {
                 } else {
                     const noViol = document.createElement("p");
                     noViol.className = "assistant-source-location";
-                    noViol.textContent = "No explicit missing-PPE signals (such as no_helmet, no_gloves, no_boots, no_goggle) were detected. An undetected item is treated as not detected / insufficient evidence, not an automated violation.";
+                    noViol.textContent = "No confirmed missing-PPE detections are saved for this analysis.";
                     assessSection.append(noViol);
                 }
 

@@ -6,9 +6,9 @@
     <meta name="theme-color" content="#f3f6fa">
     <title>Reports | VigilantAI</title>
     <link rel="stylesheet" href="/style.css?v=20261018-2">
-    <link rel="stylesheet" href="/enterprise.css?v=20261103-1">
+    <link rel="stylesheet" href="/enterprise.css?v=20261119-4">
     <script src="/auth.js?v=20261102-1" defer></script>
-    <script src="/app.js?v=20261103-1" defer></script>
+    <script src="/app.js?v=20261119-6" defer></script>
 </head>
 <body data-page="reports">
     <div class="app-shell">
@@ -25,16 +25,19 @@
             <p id="summaryReportNotice" class="notice error" role="alert" hidden></p>
             <section class="panel results-panel">
                 <div class="filter-row">
-                    <label>Status<select id="filterStatus"><option value="">All statuses</option><option value="completed">Completed</option><option value="failed">Failed</option><option value="processing">Processing</option></select></label>
+                    <label>Status<select id="filterStatus"><option value="">All statuses</option><option value="completed">Completed</option><option value="failed">Failed</option><option value="processing">Processing</option><option value="pending">Pending</option><option value="queued">Queued</option></select></label>
                     <label>Media<select id="filterMedia"><option value="">All media</option><option value="image">Images</option><option value="video">Videos</option></select></label>
                     <label>Violations<select id="filterViolations"><option value="">Any</option><option value="true">With violations</option><option value="false">No violations</option></select></label>
+                    <label>Resolution status<select id="filterResolutionStatus"><option value="">All resolutions</option><option value="pending">Pending</option><option value="resolved">Resolved</option></select></label>
+                    <label>Violation category<select id="filterViolationCategory"><option value="">All categories</option><option value="helmet">Missing Helmet</option><option value="vest">Missing Vest</option><option value="gloves">Missing Gloves</option><option value="goggles">Missing Goggles</option><option value="boots">Missing Boots</option></select></label>
                     <label>From<input type="date" id="filterFrom"></label>
                     <label>To<input type="date" id="filterTo"></label>
                     <button type="button" class="button button-muted" id="refreshResults">Refresh</button>
                 </div>
                 <div id="resultsNotice" class="notice error" role="alert" hidden></div>
-                <div class="table-wrap"><table><thead><tr><th>Media</th><th>Type</th><th>Submitted</th><th>Status</th><th>Detection details</th><th>Annotated image</th><th>Report</th><th>Actions</th></tr></thead><tbody id="resultsTable"><tr><td colspan="8">Loading saved reports...</td></tr></tbody></table></div>
-                <div id="resultsEmpty" class="empty-state" hidden><span class="empty-mark">-</span><h2>No report records</h2><p>No saved analyses match these filters. Upload media to create a reportable record.</p><a class="button button-primary" href="/upload">Upload media</a></div>
+                <div class="table-wrap"><table><thead><tr><th>Media</th><th>Type</th><th>Submitted</th><th>Status</th><th>Detection details</th><th>Confirmed violations</th><th>Annotated image</th><th>Report</th><th>Actions</th></tr></thead><tbody id="resultsTable"><tr><td colspan="9">Loading saved reports...</td></tr></tbody></table></div>
+                <div class="report-pagination" aria-label="Saved analysis pages"><button type="button" class="button button-muted button-small" id="resultsPrevious" disabled>Previous</button><span id="resultsPageStatus" class="muted-copy">Loading records…</span><button type="button" class="button button-muted button-small" id="resultsNext" disabled>Next</button></div>
+                <div id="resultsEmpty" class="empty-state" hidden><span class="empty-mark">-</span><h2>No report records</h2><p>No saved analyses match these filters. Upload media to create a reportable record.</p><a class="button button-primary" href="/upload">Upload media</a><button type="button" class="button button-muted" id="retryResults" hidden>Retry loading reports</button></div>
             </section>
         </main>
     </div>

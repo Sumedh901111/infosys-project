@@ -12,6 +12,7 @@ from fastapi.testclient import TestClient
 from PIL import Image
 
 from backend import auth
+from backend import database
 from backend.documind.semantic_search import classify_zone_relevance, extract_zone_references
 from backend.documind import vector_store
 from backend.services import detector
@@ -25,7 +26,12 @@ def _make_dummy_image() -> bytes:
 
 
 @pytest.fixture
-def test_setup(monkeypatch):
+def test_setup(monkeypatch, tmp_path):
+    # Keep API integration tests isolated from the user's saved workspace DB.
+    monkeypatch.setattr(database, "DATABASE_PATH", tmp_path / "test-vigilantai.sqlite3")
+    monkeypatch.setattr(database, "RESULTS_DIR", tmp_path / "results")
+    monkeypatch.setattr(database, "MEDIA_UPLOAD_DIR", tmp_path / "uploads")
+    monkeypatch.setattr(database, "DOCUMENT_UPLOAD_DIR", tmp_path / "uploads" / "documents")
     monkeypatch.setattr(vector_store, "is_ready", lambda: True)
     api = importlib.import_module("backend.main")
     monkeypatch.setattr(api, "ensure_vector_store_ready", lambda: None)
@@ -908,15 +914,15 @@ def test_safety_rules_scoring_interpretation_and_metadata():
 
     assert result["score_label"] == "Configured PPE Assessment Score"
     assert "configured_required_items" in result
-    assert result["configured_required_items"] == ["helmet", "vest"]
+    assert result["configured_required_items"] == ["helmet", "vest", "gloves", "goggles", "boots"]
     assert "100%" in result["score_interpretation"]
     assert "not mean that every workplace or regulatory policy requirement was satisfied" in result["score_interpretation"]
 
     person = result["person_assessments"][0]
     assert person["score_label"] == "Configured PPE Assessment Score"
-    assert person["safety_score"] == 100.0
-    assert person["configured_items"] == ["helmet", "vest"]
-    assert len(person["assessed_items"]) == 2
+    assert person["safety_score"] is None
+    assert person["configured_items"] == ["helmet", "vest", "gloves", "goggles", "boots"]
+    assert len(person["assessed_items"]) == 5
     assert "100%" in person["score_interpretation"]
 
 
@@ -944,9 +950,55 @@ def test_insufficient_evidence_preserved_never_converted_to_violation():
     assert len(result["violation_details"]) == 0
 
 
+def test_valid_low_confidence_positive_detection_is_safe_not_missing():
+    from backend.services import safety_rules
+
+    result = safety_rules.evaluate_safety([
+        {"class_name": "person", "confidence": .95, "bbox_xyxy": [0, 0, 100, 200]},
+        {"class_name": "helmet", "confidence": .25, "bbox_xyxy": [20, 10, 50, 40]},
+    ])
+    helmet = next(item for item in result["person_assessments"][0]["all_supported_items"] if item["item"] == "helmet")
+    assert helmet["status"] == "present"
+    assert helmet["positive_evidence"][0]["confidence"] == .25
+    assert result["violation_details"] == []
+
+
+def test_all_configured_missing_categories_are_confirmed_per_person_without_absence_inference(monkeypatch):
+    from backend.services import safety_rules
+
+    required = "helmet,vest,gloves,goggles,boots"
+    monkeypatch.setenv("VIGILANTAI_REQUIRED_PPE", required)
+    detections = [
+        {"class_name": "person", "confidence": .95, "bbox_xyxy": [0, 0, 100, 200]},
+        {"class_name": "person", "confidence": .95, "bbox_xyxy": [100, 0, 200, 200]},
+        {"class_name": "no_helmet", "confidence": .95, "bbox_xyxy": [20, 10, 50, 40]},
+        {"class_name": "no_vest", "confidence": .95, "bbox_xyxy": [20, 60, 80, 130]},
+        {"class_name": "no_gloves", "confidence": .95, "bbox_xyxy": [120, 70, 145, 90]},
+        {"class_name": "no_goggle", "confidence": .95, "bbox_xyxy": [120, 20, 145, 40]},
+        {"class_name": "no_boots", "confidence": .95, "bbox_xyxy": [120, 160, 150, 190]},
+    ]
+
+    result = safety_rules.evaluate_safety(detections, media_type="image")
+    assert {(item["person_id"], item["item"]) for item in result["violation_details"]} == {
+        ("person-1", "helmet"), ("person-1", "vest"),
+        ("person-2", "gloves"), ("person-2", "goggles"), ("person-2", "boots"),
+    }
+
+    # A positive PPE class not observed is not, by itself, evidence of absence.
+    no_visual_evidence = safety_rules.evaluate_safety(
+        [detections[0]], media_type="image"
+    )
+    assert no_visual_evidence["violation_details"] == []
+    assert all(
+        item["status"] == "insufficient_evidence"
+        for item in no_visual_evidence["person_assessments"][0]["assessed_items"]
+    )
+
+
 def test_api_analyze_with_policy_scoring_response(test_setup, monkeypatch):
     api = test_setup
     headers = _authenticate(monkeypatch, uid="auditor-1")
+    monkeypatch.setenv("VIGILANTAI_REQUIRED_PPE", "helmet,vest")
 
     mock_detections = [
         {"class_id": 6, "class_name": "person", "confidence": 0.92, "bbox_xyxy": [10, 10, 100, 200]},

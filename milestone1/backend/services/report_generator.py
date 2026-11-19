@@ -718,7 +718,7 @@ def generate_analysis_pdf(record: dict, detector_info: dict | None = None) -> by
             if safety_assessment and "person_assessments" in safety_assessment:
                 for person in safety_assessment["person_assessments"]:
                     person_id = person.get("person_id", "Person")
-                    for item in person.get("assessed_items", []):
+                    for item in person.get("all_supported_items") or person.get("assessed_items", []):
                         for evidence in item.get("positive_evidence", []) + item.get("negative_evidence", []):
                             association_map[tuple(evidence.get("bbox_xyxy", []))] = f"{person_id} ({item.get('item', 'PPE')})"
             det_rows = [[
@@ -836,10 +836,10 @@ def generate_analysis_pdf(record: dict, detector_info: dict | None = None) -> by
                 p_conf_str = f"{float(p_conf)*100:.1f}%" if isinstance(p_conf, (int, float)) else "N/A"
                 p_box = p.get("person_bbox_xyxy")
                 p_box_str = f"[{p_box[0]:.1f}, {p_box[1]:.1f}, {p_box[2]:.1f}, {p_box[3]:.1f}]" if isinstance(p_box, (list, tuple)) and len(p_box) == 4 else "N/A"
-                # Map internal status to friendly display, handling insufficient evidence
+                # Keep the report display aligned with person/item classifications.
                 raw_status = p.get("status", "unknown")
                 if isinstance(raw_status, str) and raw_status.upper() in {"INSUFFICIENT_DATA", "INSUFFICIENT_EVIDENCE"}:
-                    p_status = "Needs Review"
+                    p_status = "Status not confirmed"
                 else:
                     p_status = str(raw_status).replace("_", " ").capitalize()
                 raw_score = p.get("safety_score")
@@ -848,10 +848,10 @@ def generate_analysis_pdf(record: dict, detector_info: dict | None = None) -> by
                     score_str = f"{raw_score:.1f} / 100"
                 else:
                     score_str = "Not assessed"
-                # Map risk level similarly, handling insufficient evidence
+                # Do not expose internal uncertainty state names in the report.
                 raw_risk = p.get("risk_level", "unknown")
                 if isinstance(raw_risk, str) and raw_risk.upper() in {"INSUFFICIENT_DATA", "INSUFFICIENT_EVIDENCE"}:
-                    risk_lvl = "Undetermined"
+                    risk_lvl = "Not confirmed"
                 else:
                     risk_lvl = str(raw_risk).upper()
 
@@ -890,11 +890,15 @@ def generate_analysis_pdf(record: dict, detector_info: dict | None = None) -> by
             item_rows = [item_headers]
             for p in people:
                 p_id = p.get("person_id", "Person")
-                for item in p.get("assessed_items", []):
+                for item in p.get("all_supported_items") or p.get("assessed_items", []):
                     item_name = item.get("item", "—")
-                    item_st = str(item.get("status", "unknown")).replace("_", " ").capitalize()
+                    raw_item_status = str(item.get("status", "unknown")).casefold()
+                    item_st = "SAFE – PPE detected" if raw_item_status == "present" else (
+                        "VIOLATION – PPE missing" if raw_item_status in {"missing", "explicitly_missing"}
+                        else "Status not confirmed"
+                    )
                     w = item.get("weight", 1.0)
-                    reason = item.get("reason", "—")
+                    reason = item.get("reason", "—") if item_st != "Status not confirmed" else "Status not confirmed from this image."
                     pos_ev = item.get("positive_evidence", [])
                     neg_ev = item.get("negative_evidence", [])
                     ev_notes = []
@@ -988,7 +992,7 @@ def generate_analysis_pdf(record: dict, detector_info: dict | None = None) -> by
             "1. <b>Model Uncertainty:</b> Detection bounding boxes and confidence scores reflect statistical inference "
             "from the YOLOv8 neural network. High confidence does not constitute an absolute legal or safety certification.<br/>"
             "2. <b>Absence Policy:</b> In compliance with VigilantAI rules, the absence of a PPE detection is treated as "
-            "insufficient evidence rather than an assumed violation. Only explicit negative classifications (e.g., 'no helmet') "
+            "an unconfirmed status rather than an assumed violation. Only explicit negative classifications (e.g., 'no helmet') "
             "or unambiguous non-compliance under valid person bounding boxes trigger violations.<br/>"
             "3. <b>Spatial Association:</b> Person-level association utilizes 2D spatial intersection heuristics on the given "
             "frame. It does not perform biometric identification, multi-camera tracking, or cross-frame identity persistence.<br/>"

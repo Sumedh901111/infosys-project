@@ -4,7 +4,7 @@ VigilantAI combines the original workplace PPE media-analysis workflow with a mo
 
 ## Requirements
 
-- Python 3.13 (the merged environment was validated with Python 3.13.3)
+- Python 3.12.16 (the production target selected to satisfy ChromaDB 0.5.x's NumPy `<2` dependency)
 - The Milestone 1 virtual environment at `milestone1/.venv`
 - `milestone1/yolov8n.pt` for local PPE detection
 
@@ -13,12 +13,12 @@ VigilantAI combines the original workplace PPE media-analysis workflow with a mo
 From the `milestone1` directory, create or activate the project environment and install the merged PPE and Document Intelligence dependencies:
 
 ```bash
-python3 -m venv .venv
+python3.12 -m venv .venv
 source .venv/bin/activate
 python -m pip install -r requirements.txt
 ```
 
-Copy `.env.example` to `.env` and set the Firebase service-account path and Groq API key. Keep the Firebase key file outside the repository and restrict it to owner-only permissions. The PPE checkpoint can be selected with `PPE_MODEL_PATH`; the default is the trained checkpoint under `runs/`.
+Copy `.env.example` to `.env` and configure the Firebase Admin credentials, Firebase web configuration, and Groq API key. Keep the Firebase service-account key outside the repository and restrict it to owner-only permissions (`chmod 600`). `FIREBASE_WEB_API_KEY` is the Firebase browser key and is intentionally returned by `/firebase-config.json`; it is not a server credential. The PPE checkpoint can be selected with `PPE_MODEL_PATH`; the default is the trained checkpoint under `runs/`.
 
 The first semantic indexing/search operation may download the configured SentenceTransformer model if it is not already cached. Set `HF_HOME` to a persistent path on cloud hosts to retain that model cache across restarts.
 
@@ -71,17 +71,47 @@ By default, SQLite, ChromaDB, uploads, extracted text, and annotated results are
 
 Relative storage paths resolve from the `milestone1` directory. `PPE_MODEL_PATH`, `FIREBASE_SA_KEY_PATH`, `FIREBASE_ADMIN_EMAIL`, `FIREBASE_ADMIN_UID`, and `GROQ_API_KEY` remain environment-based.
 
-## Render deployment
+## Production configuration
 
-The repository-root `render.yaml` selects `milestone1` as the service root, pins Python 3.13.3, starts one Uvicorn worker, configures `/api/health/live`, and places writable application data and the Hugging Face model cache under a persistent disk mounted at `/var/data/vigilantai`. Render only preserves files written under the mounted path, so keep every database, Chroma, upload, extraction, annotated-result, and model-cache path there. Set the Firebase/Groq values marked `sync: false` in the Render Dashboard; do not commit credentials. Upload the Firebase service-account JSON as a Render secret file and set `FIREBASE_SA_KEY_PATH=/etc/secrets/firebase-service-account.json` (or the matching uploaded filename). The deployment uses the tracked YOLO checkpoint via `PPE_MODEL_PATH`.
+The repository-root `render.yaml` is the deployment definition. It selects `milestone1` as the service root, uses Python 3.12.16, sets `VIGILANTAI_ENV=production`, starts one Uvicorn worker, configures `/api/health/ready`, and mounts persistent storage at `/var/data/vigilantai`. The `requirements.txt` constraints keep NumPy below 2 and ChromaDB below 0.6 to avoid the known NumPy 2 incompatibility in ChromaDB 0.5.x and to avoid an unreviewed vector-store format upgrade. Keep the instance to one worker and one service instance while SQLite and local ChromaDB are used.
 
-The lightweight `/api/health/live` endpoint does not load YOLO or contact external services. `/api/health` retains the existing diagnostic response, including detector status.
+Create the Render service from the repository's `render.yaml` Blueprint. Set every `sync: false` value in the Render Dashboard:
+
+- `FIREBASE_SA_KEY_PATH=/etc/secrets/firebase-service-account.json` (upload the JSON as a Render secret file with that exact path)
+- `FIREBASE_ADMIN_EMAIL` and optionally `FIREBASE_ADMIN_UID` for the designated administrator
+- `FIREBASE_WEB_API_KEY`, `FIREBASE_AUTH_DOMAIN`, and `FIREBASE_PROJECT_ID` from Firebase Project Settings → Web App
+- `GROQ_API_KEY`
+
+Firebase Console setup must enable the selected sign-in providers and add the deployed Render hostname to Authorized Domains. No server password database exists: email/password credentials and password hashing are managed by Firebase Authentication. The Firebase Admin email is required; the application no longer grants administrator status to a built-in account if it is missing.
+
+Render's persistent disk must contain all runtime data paths in `render.yaml`: SQLite, media uploads, document uploads, extracted documents, annotated media, ChromaDB, and the Hugging Face model cache. The tracked PPE checkpoint is selected with `PPE_MODEL_PATH`; verify it is included in the Git deployment artifact and is readable at runtime. Render TLS terminates HTTPS; the frontend and API are same-origin, so the app does not enable permissive cross-origin API access.
+
+After creating the Blueprint and setting its secrets, deploy from the Render Dashboard or push the configured branch:
+
+```bash
+git push <remote> <deployment-branch>
+```
+
+For a local production-mode smoke run after installing dependencies and setting the same required environment variables:
+
+```bash
+cd "milestone1"
+VIGILANTAI_ENV=production uvicorn backend.main:app --host 0.0.0.0 --port 8000 --workers 1
+curl --fail http://127.0.0.1:8000/api/health/live
+curl --fail http://127.0.0.1:8000/api/health
+curl --fail http://127.0.0.1:8000/api/health/ready
+```
+
+`/api/health/live` is a cheap process liveness check. The Render probe uses `/api/health/ready`, which verifies the database schema, Firebase Admin and browser config, PPE checkpoint, vector store, and Groq configuration without returning secret values. `/api/health` retains the existing diagnostic response, including detector status. Interactive docs (`/docs`, `/redoc`, and `/openapi.json`) are disabled in production mode. Before moving existing data to a new host or changing dependency versions, stop writes and take consistent backups of SQLite, `vector_store/`, uploads, extracted files, and results; restore those files to their matching mounted paths before starting the service.
+
+The application serves the frontend and API from one origin. If frontend hosting is later separated, add a reviewed allowlist for that exact origin before enabling CORS; do not use wildcard origins with authenticated requests.
 
 ## Tests
 
 From the `milestone1` directory with the project environment activated:
 
 ```bash
+python -m pip install -r requirements-dev.txt
 python -m pytest -q
 ```
 

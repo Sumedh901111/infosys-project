@@ -3,12 +3,12 @@
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <meta name="theme-color" content="#0a1116">
+    <meta name="theme-color" content="#f3f6fa">
     <title>Safety Workflow | VigilantAI</title>
     <link rel="stylesheet" href="/style.css?v=20261018-2">
-    <link rel="stylesheet" href="/enterprise.css?v=20261103-1">
+    <link rel="stylesheet" href="/enterprise.css?v=20261119-4">
     <script src="/auth.js?v=20261102-1" defer></script>
-    <script src="/app.js?v=20261102-1" defer></script>
+    <script src="/app.js?v=20261119-6" defer></script>
 </head>
 <body data-page="workflow">
     <div class="app-shell">
@@ -18,17 +18,44 @@
             <div class="rail-footer"><span class="status-dot"></span><span id="railStatus">Checking system</span></div>
         </aside>
         <main class="page-main">
-            <header class="page-head"><div><p class="kicker">PROCESS PIPELINE</p><h1>Safety workflow</h1><p class="page-summary">A transparent view of what runs today and what requires a model.</p></div><div class="system-pill" id="systemStatus" data-state="checking">Checking model status</div></header>
+            <header class="page-head"><div><p class="kicker">WORKPLACE SAFETY</p><h1>Safety workflows</h1><p class="page-summary">Three connected workflows help you review workplace media, find safety information, and ask questions with supporting sources.</p></div><div class="system-pill" id="systemStatus" data-state="checking">Checking model status</div></header>
             <section id="workflowDetail" class="panel workflow-detail" hidden></section>
-            <section class="workflow-list" aria-label="Processing steps">
-                <article class="workflow-step"><span class="step-index">01</span><div><h2>Media upload</h2><p>Receive an image or video and stream it to local storage with a generated filename.</p></div><span class="state-tag state-available">Implemented</span></article>
-                <article class="workflow-step"><span class="step-index">02</span><div><h2>File validation and decoding</h2><p>Enforce the 50 MB limit, verify image content with Pillow, or decode a video frame with OpenCV.</p></div><span class="state-tag state-available">Implemented</span></article>
-                <article class="workflow-step"><span class="step-index">03</span><div><h2>YOLOv8 PPE inference</h2><p id="inferenceStatus">No compatible PPE-trained model is configured. No detections are produced.</p></div><span id="inferenceTag" class="state-tag state-unavailable">Unavailable</span></article>
-                <article class="workflow-step"><span class="step-index">04</span><div><h2>Person-level PPE assessment</h2><p>Per-image rules score only uniquely associated, above-threshold PPE evidence. Missing detections alone are not treated as violations; video person scoring is unavailable without tracking.</p></div><span class="state-tag state-available">Per-analysis status</span></article>
-                <article class="workflow-step"><span class="step-index">05</span><div><h2>History and analytics</h2><p>Analysis attempts are stored in SQLite. Analytics include only records with completed inference.</p></div><span class="state-tag state-available">Implemented</span></article>
+            <section class="milestone-workflows" aria-label="VigilantAI user workflows">
+                <article class="milestone-section" aria-labelledby="milestoneOneTitle">
+                    <header class="milestone-heading"><span class="milestone-number">01</span><span class="milestone-heading-icon" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M2 18a1 1 0 0 0 1 1h18a1 1 0 0 0 1-1v-2a2 2 0 0 0-2-2h-1a7 7 0 0 0-14 0H4a2 2 0 0 0-2 2z"/><path d="M12 8v7M5 15h14"/></svg></span><div><p class="kicker">MILESTONE 1</p><h2 id="milestoneOneTitle">Visual PPE Detection</h2><p>Review uploaded workplace images and videos and inspect the saved visual results.</p></div></header>
+                    <ol class="workflow-steps workflow-steps-seven">
+                        <li class="workflow-step-card"><span class="workflow-step-icon" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M12 16V4m-5 5 5-5 5 5M4 16v4h16v-4"/></svg></span><span class="workflow-step-number">01</span><h3>Upload Image or Video</h3><p>Submit workplace images or videos for analysis.</p></li>
+                        <li class="workflow-step-card"><span class="workflow-step-icon" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M9 12 11 14 15 10"/><path d="M12 22s8-4 8-11V5l-8-3-8 3v6c0 7 8 11 8 11Z"/></svg></span><span class="workflow-step-number">02</span><h3>Media Validation</h3><p>Check the uploaded media can be reviewed.</p></li>
+                        <li class="workflow-step-card"><span class="workflow-step-icon" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M2 18a1 1 0 0 0 1 1h18a1 1 0 0 0 1-1v-2a2 2 0 0 0-2-2h-1a7 7 0 0 0-14 0H4a2 2 0 0 0-2 2z"/><path d="M12 8v7M5 15h14"/></svg></span><span class="workflow-step-number">03</span><h3>Visual PPE Detection</h3><p>Identify people and available PPE equipment.</p></li>
+                        <li class="workflow-step-card"><span class="workflow-step-icon" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M16 21v-2a4 4 0 0 0-4-4H8a4 4 0 0 0-4 4v2"/><circle cx="10" cy="7" r="4"/><path d="M20 8v6m3-3h-6"/></svg></span><span class="workflow-step-number">04</span><h3>Person and Equipment Identification</h3><p>Review detected people and PPE categories.</p></li>
+                        <li class="workflow-step-card"><span class="workflow-step-icon workflow-icon-danger" aria-hidden="true"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="10"/><path d="M12 8v4m0 4h.01"/></svg></span><span class="workflow-step-number">05</span><h3>PPE Exception Assessment</h3><p>Review explicit model-indicated missing PPE signals.</p></li>
+                        <li class="workflow-step-card"><span class="workflow-step-icon" aria-hidden="true"><svg viewBox="0 0 24 24"><rect x="3" y="3" width="18" height="18" rx="2"/><circle cx="8.5" cy="8.5" r="1.5"/><path d="m21 15-5-5L5 21"/></svg></span><span class="workflow-step-number">06</span><h3>Annotated Results</h3><p>View the processed image or video with annotations.</p></li>
+                        <li class="workflow-step-card"><span class="workflow-step-icon" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M7 3h7l5 5v13H7z"/><path d="M14 3v6h6M10 13h6M10 17h6"/></svg></span><span class="workflow-step-number">07</span><h3>Analysis Report</h3><p>Review findings and generate an analysis report.</p></li>
+                    </ol>
+                </article>
+                <article class="milestone-section" aria-labelledby="milestoneTwoTitle">
+                    <header class="milestone-heading"><span class="milestone-number">02</span><span class="milestone-heading-icon" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M7 3h7l5 5v13H7z"/><path d="M14 3v6h6M10 13h6M10 17h6"/></svg></span><div><p class="kicker">MILESTONE 2</p><h2 id="milestoneTwoTitle">Document Intelligence</h2><p>Make uploaded safety information easier to organize and find.</p></div></header>
+                    <ol class="workflow-steps workflow-steps-six">
+                        <li class="workflow-step-card"><span class="workflow-step-icon" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M12 16V4m-5 5 5-5 5 5M4 16v4h16v-4"/></svg></span><span class="workflow-step-number">01</span><h3>Upload Safety Documents</h3><p>Add inspection reports, safety manuals, and related documents.</p></li>
+                        <li class="workflow-step-card"><span class="workflow-step-icon" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M7 3h7l5 5v13H7z"/><path d="M14 3v6h6M10 13h6M10 17h6"/></svg></span><span class="workflow-step-number">02</span><h3>Extract Document Content</h3><p>Collect readable information from uploaded documents.</p></li>
+                        <li class="workflow-step-card"><span class="workflow-step-icon" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="m4 19 6-6"/><path d="M15 4a2.8 2.8 0 0 1 4 4L8 19H4v-4Z"/><path d="m13 6 5 5"/></svg></span><span class="workflow-step-number">03</span><h3>Clean and Organize Information</h3><p>Arrange extracted content for easier understanding and search.</p></li>
+                        <li class="workflow-step-card"><span class="workflow-step-icon" aria-hidden="true"><svg viewBox="0 0 24 24"><circle cx="11" cy="11" r="7"/><path d="m20 20-4-4M8 11h6M11 8v6"/></svg></span><span class="workflow-step-number">04</span><h3>Create Searchable Knowledge</h3><p>Make document information searchable by meaning and terms.</p></li>
+                        <li class="workflow-step-card"><span class="workflow-step-icon" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M3 7h7l2 2h9v10H3z"/><path d="M3 7V5h7l2 2"/></svg></span><span class="workflow-step-number">05</span><h3>Store Processed Documents</h3><p>Keep processed documents available in your knowledge repository.</p></li>
+                        <li class="workflow-step-card"><span class="workflow-step-icon" aria-hidden="true"><svg viewBox="0 0 24 24"><circle cx="11" cy="11" r="7"/><path d="m20 20-4-4M8 11h6"/></svg></span><span class="workflow-step-number">06</span><h3>Search Relevant Information</h3><p>Find useful information in your uploaded safety documents.</p></li>
+                    </ol>
+                </article>
+                <article class="milestone-section" aria-labelledby="milestoneThreeTitle">
+                    <header class="milestone-heading"><span class="milestone-number">03</span><span class="milestone-heading-icon" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M21 11.5a8.4 8.4 0 0 1-.9 3.8 8.5 8.5 0 0 1-7.6 4.7 8.4 8.4 0 0 1-3.8-.9L3 21l1.9-5.7a8.4 8.4 0 0 1-.9-3.8 8.5 8.5 0 0 1 4.7-7.6 8.4 8.4 0 0 1 3.8-.9h.5a8.5 8.5 0 0 1 8 8z"/></svg></span><div><p class="kicker">MILESTONE 3</p><h2 id="milestoneThreeTitle">Safety Assistant</h2><p>Ask workplace safety questions and review responses with available source references.</p></div></header>
+                    <ol class="workflow-steps workflow-steps-five">
+                        <li class="workflow-step-card"><span class="workflow-step-icon" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M21 11.5a8.4 8.4 0 0 1-.9 3.8 8.5 8.5 0 0 1-7.6 4.7 8.4 8.4 0 0 1-3.8-.9L3 21l1.9-5.7a8.4 8.4 0 0 1-.9-3.8 8.5 8.5 0 0 1 4.7-7.6 8.4 8.4 0 0 1 3.8-.9h.5a8.5 8.5 0 0 1 8 8z"/><path d="M8 12h8M12 8v8"/></svg></span><span class="workflow-step-number">01</span><h3>Ask a Safety Question</h3><p>Enter a workplace safety-related question.</p></li>
+                        <li class="workflow-step-card"><span class="workflow-step-icon" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M12 3a9 9 0 1 0 9 9"/><path d="M12 7v5l3 2M19 3v5h-5"/></svg></span><span class="workflow-step-number">02</span><h3>Understand the Question</h3><p>Clarify the question and the information being requested.</p></li>
+                        <li class="workflow-step-card"><span class="workflow-step-icon" aria-hidden="true"><svg viewBox="0 0 24 24"><circle cx="11" cy="11" r="7"/><path d="m20 20-4-4M8 11h6"/></svg></span><span class="workflow-step-number">03</span><h3>Find Relevant Safety Information</h3><p>Look for related information in available safety documents.</p></li>
+                        <li class="workflow-step-card"><span class="workflow-step-icon" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M21 11.5a8.4 8.4 0 0 1-.9 3.8 8.5 8.5 0 0 1-7.6 4.7 8.4 8.4 0 0 1-3.8-.9L3 21l1.9-5.7a8.4 8.4 0 0 1-.9-3.8 8.5 8.5 0 0 1 4.7-7.6 8.4 8.4 0 0 1 3.8-.9h.5a8.5 8.5 0 0 1 8 8z"/></svg></span><span class="workflow-step-number">04</span><h3>Generate Contextual Answers</h3><p>Build an answer around the information available for the question.</p></li>
+                        <li class="workflow-step-card"><span class="workflow-step-icon" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M7 3h7l5 5v13H7z"/><path d="M14 3v6h6M10 13h6M10 17h4"/><path d="m16 17 2 2 3-3"/></svg></span><span class="workflow-step-number">05</span><h3>Display Answer with Sources</h3><p>Show the response with relevant document references when available.</p></li>
+                    </ol>
+                </article>
             </section>
-            <section class="panel workflow-note"><p class="kicker">NO LIVE CAMERAS</p><p>This application processes files explicitly uploaded by a user. It does not monitor CCTV or workplace feeds.</p></section>
-            <footer class="page-footer">Workflow states are based on actual API records when an analysis ID is opened.</footer>
+            <footer class="page-footer">Only information available in uploaded records and documents can be referenced.</footer>
         </main>
     </div>
 </body>
