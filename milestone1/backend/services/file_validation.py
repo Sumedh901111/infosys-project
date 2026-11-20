@@ -1,11 +1,15 @@
+import os
 from pathlib import Path
 from uuid import uuid4
 
 from fastapi import HTTPException, UploadFile
-from PIL import Image
-
 from backend.config import MEDIA_UPLOAD_DIR as UPLOAD_DIR
-MAX_FILE_SIZE = 50 * 1024 * 1024
+MAX_FILE_SIZE = int(os.getenv("VIGILANTAI_MAX_UPLOAD_BYTES", str(25 * 1024 * 1024)))
+MAX_IMAGE_PIXELS = int(os.getenv("VIGILANTAI_MAX_IMAGE_PIXELS", "20000000"))
+MAX_IMAGE_DIMENSION = int(os.getenv("VIGILANTAI_MAX_IMAGE_DIMENSION", "8192"))
+MAX_VIDEO_SECONDS = float(os.getenv("VIGILANTAI_MAX_VIDEO_SECONDS", "60"))
+MAX_VIDEO_SAMPLES = max(1, int(os.getenv("VIGILANTAI_MAX_VIDEO_SAMPLES", "180")))
+VIDEO_FRAME_INTERVAL = max(1, int(os.getenv("VIDEO_FRAME_INTERVAL", "5")))
 
 IMAGE_FORMATS = {
     ".jpg": "JPEG",
@@ -45,7 +49,7 @@ async def save_validated_upload(file: UploadFile) -> dict:
                 if size > MAX_FILE_SIZE:
                     raise HTTPException(
                         status_code=413,
-                        detail="File is too large. Maximum size is 50 MB.",
+                        detail=f"File is too large. Maximum size is {MAX_FILE_SIZE // (1024 * 1024)} MB.",
                     )
                 output.write(chunk)
 
@@ -54,8 +58,11 @@ async def save_validated_upload(file: UploadFile) -> dict:
 
         if extension in IMAGE_FORMATS:
             try:
+                from PIL import Image
+
                 with Image.open(temp_path) as image:
                     actual_format = image.format
+                    width, height = image.size
                     image.verify()
             except Exception as error:
                 raise HTTPException(
@@ -68,6 +75,14 @@ async def save_validated_upload(file: UploadFile) -> dict:
                     status_code=400,
                     detail="Image content does not match its file extension.",
                 )
+            if width > MAX_IMAGE_DIMENSION or height > MAX_IMAGE_DIMENSION or width * height > MAX_IMAGE_PIXELS:
+                raise HTTPException(
+                    status_code=413,
+                    detail=(
+                        f"Image dimensions are too large. Maximum is {MAX_IMAGE_DIMENSION}px "
+                        f"per side and {MAX_IMAGE_PIXELS:,} total pixels."
+                    ),
+                )
             media_type = "image"
         else:
             import cv2
@@ -75,6 +90,11 @@ async def save_validated_upload(file: UploadFile) -> dict:
             capture = cv2.VideoCapture(str(temp_path))
             try:
                 opened = capture.isOpened()
+                fps = capture.get(cv2.CAP_PROP_FPS) if opened else 0
+                frame_count = capture.get(cv2.CAP_PROP_FRAME_COUNT) if opened else 0
+                duration = frame_count / fps if fps and fps > 0 and frame_count > 0 else None
+                width = int(capture.get(cv2.CAP_PROP_FRAME_WIDTH)) if opened else 0
+                height = int(capture.get(cv2.CAP_PROP_FRAME_HEIGHT)) if opened else 0
                 readable, frame = capture.read()
             finally:
                 capture.release()
@@ -84,6 +104,29 @@ async def save_validated_upload(file: UploadFile) -> dict:
                     status_code=400,
                     detail="Invalid, corrupted or unreadable video.",
                 )
+            if duration is not None and duration > MAX_VIDEO_SECONDS:
+                raise HTTPException(
+                    status_code=413,
+                    detail=f"Video is too long. Maximum duration is {MAX_VIDEO_SECONDS:g} seconds.",
+                )
+            sampled_frames = (int(frame_count) + VIDEO_FRAME_INTERVAL - 1) // VIDEO_FRAME_INTERVAL
+            if sampled_frames > MAX_VIDEO_SAMPLES:
+                raise HTTPException(
+                    status_code=413,
+                    detail=(
+                        f"Video requires {sampled_frames} sampled frames; maximum is "
+                        f"{MAX_VIDEO_SAMPLES}. Upload a shorter clip or increase VIDEO_FRAME_INTERVAL."
+                    ),
+                )
+            if width > MAX_IMAGE_DIMENSION or height > MAX_IMAGE_DIMENSION or width * height > MAX_IMAGE_PIXELS:
+                raise HTTPException(
+                    status_code=413,
+                    detail=(
+                        f"Video frame dimensions are too large. Maximum is {MAX_IMAGE_DIMENSION}px "
+                        f"per side and {MAX_IMAGE_PIXELS:,} total pixels."
+                    ),
+                )
+            del frame
             media_type = "video"
 
         temp_path.replace(final_path)

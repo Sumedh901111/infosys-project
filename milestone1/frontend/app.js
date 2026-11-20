@@ -7,6 +7,7 @@ const VIDEO_EXTENSIONS = new Set(["mp4", "mov", "avi"]);
 const APPLICATION_NAVIGATION = [
     { key: "dashboard", label: "Dashboard", href: "/", icon: "<rect x='3' y='3' width='7' height='7' rx='1'/><rect x='14' y='3' width='7' height='5' rx='1'/><rect x='14' y='11' width='7' height='10' rx='1'/><rect x='3' y='13' width='7' height='8' rx='1'/>" },
     { key: "ppe-monitoring", label: "PPE Monitoring", href: "/workflow", icon: "<path d='M12 3 20 6v5c0 5-3.4 8.3-8 10-4.6-1.7-8-5-8-10V6l8-3Z'/><path d='m9 12 2 2 4-4'/>" },
+    { key: "violations", label: "Violation Monitoring", href: "/violations", icon: "<path d='M12 9v4M12 17h.01M10.29 3.86 1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0z'/>" },
     { key: "safety-assistant", label: "Safety Assistant", href: "/safety-assistant", icon: "<path d='M12 3 4 6v5c0 5 3.4 8.5 8 10 4.6-1.5 8-5 8-10V6l-8-3Z'/><path d='M8 12h8M12 8v8'/>" },
     { key: "upload", label: "Upload Media", href: "/upload", icon: "<path d='M12 16V4'/><path d='m7 9 5-5 5 5'/><path d='M4 16v4h16v-4'/>" },
     { key: "reports", label: "Reports", href: "/reports.html", icon: "<path d='M7 3h7l5 5v13H7z'/><path d='M14 3v6h6M10 13h6M10 17h6'/>" },
@@ -43,6 +44,7 @@ function makeElement(tagName, className, text) {
 function getActiveNavigationKey() {
     if (pageName === "home") return "dashboard";
     if (pageName === "workflow") return "ppe-monitoring";
+    if (pageName === "violations") return "violations";
     if (pageName === "documents") return window.location.hash === "#repositories" ? "repositories" : "documents";
     if (pageName === "analysis-detail" || pageName === "results") return "reports";
     return pageName;
@@ -1210,7 +1212,7 @@ async function initResultsPage() {
     const initialViolationFilter = initialFilters.get("violations");
     if (["true", "false"].includes(initialViolationFilter) && violationFilter) violationFilter.value = initialViolationFilter;
     const initialResolutionStatus = initialFilters.get("resolution_status");
-    if (["pending", "resolved"].includes(initialResolutionStatus) && resolutionFilter) resolutionFilter.value = initialResolutionStatus;
+    if (["pending", "reviewed", "resolved"].includes(initialResolutionStatus) && resolutionFilter) resolutionFilter.value = initialResolutionStatus;
     const initialViolationCategory = initialFilters.get("violation_category");
     if (["helmet", "vest", "gloves", "goggles", "boots"].includes(initialViolationCategory) && categoryFilter) categoryFilter.value = initialViolationCategory;
 
@@ -1325,7 +1327,7 @@ async function initResultsPage() {
                         }[String(violation.item || "").toLowerCase()] || "PPE";
                         summary.append(
                             makeElement("span", "", `${violation.person_id || "Person"} · Missing ${categoryLabel}`),
-                            makeElement("span", `resolution-badge resolution-${violation.resolution_status || "pending"}`, violation.resolution_status === "resolved" ? "Resolved" : "Pending"),
+                            makeElement("span", `resolution-badge resolution-${violation.resolution_status || "pending"}`, violation.resolution_status === "resolved" ? "Resolved" : (violation.resolution_status === "reviewed" ? "In Review" : "Pending")),
                         );
                         violationCell.append(summary);
                     });
@@ -1497,7 +1499,7 @@ function renderViolationResolutionDetails(panel, violations, analysisId) {
         const header = makeElement("div", "violation-resolution-header");
         header.append(
             makeElement("strong", "", `${violation.person_id || "Person"} · Missing ${violation.item || "PPE"}`),
-            makeElement("span", `resolution-badge resolution-${violation.resolution_status || "pending"}`, violation.resolution_status === "resolved" ? "Resolved" : "Pending"),
+            makeElement("span", `resolution-badge resolution-${violation.resolution_status || "pending"}`, violation.resolution_status === "resolved" ? "Resolved" : (violation.resolution_status === "reviewed" ? "In Review" : "Pending")),
         );
         card.append(header, makeElement("p", "muted-copy", `${violation.class_name || "Explicit missing-PPE signal"} · ${Number.isFinite(Number(violation.confidence)) ? `${(Number(violation.confidence) * 100).toFixed(1)}% confidence` : "confidence unavailable"}`));
         if (violation.resolved_at) card.append(makeElement("p", "violation-resolution-meta", `Resolved ${formatDate(violation.resolved_at)}${violation.resolved_by ? ` · by ${violation.resolved_by}` : ""}`));
@@ -3312,6 +3314,809 @@ async function initSafetyAssistantPage() {
     });
 }
 
+async function initViolationMonitoringPage() {
+    const tableBody = document.getElementById("violationsTableBody");
+    if (!tableBody) return;
+
+    let currentPage = 1;
+    let pageSize = 20;
+    let totalRecords = 0;
+    let totalPages = 1;
+    let activeViolation = null;
+    const chartInstances = new Map();
+
+    const searchInput = document.getElementById("violationSearchInput");
+    const statusFilter = document.getElementById("violationFilterStatus");
+    const categoryFilter = document.getElementById("violationFilterCategory");
+    const locationFilter = document.getElementById("violationFilterLocation");
+    const departmentFilter = document.getElementById("violationFilterDepartment");
+    const severityFilter = document.getElementById("violationFilterSeverity");
+    const fromFilter = document.getElementById("violationFilterFrom");
+    const toFilter = document.getElementById("violationFilterTo");
+    const sortBy = document.getElementById("violationSortBy");
+    const sortOrder = document.getElementById("violationSortOrder");
+    const applyBtn = document.getElementById("applyViolationsFilterBtn");
+    const resetBtn = document.getElementById("resetViolationsFilterBtn");
+    const refreshBtn = document.getElementById("refreshViolationsBtn");
+    const filterSummary = document.getElementById("violationFilterSummary");
+    const noticeElm = document.getElementById("violationsNotice");
+    const emptyState = document.getElementById("violationsEmptyState");
+    const emptyMsg = document.getElementById("violationsEmptyMessage");
+    const clearEmptyBtn = document.getElementById("clearSearchEmptyBtn");
+
+    const pageSizeSelect = document.getElementById("violationsPageSize");
+    const prevBtn = document.getElementById("violationsPrevBtn");
+    const nextBtn = document.getElementById("violationsNextBtn");
+    const pageNumElm = document.getElementById("violationsPageNumber");
+    const pageInfoElm = document.getElementById("violationsPageInfo");
+
+    const categoryNames = {
+        helmet: "Missing Helmet",
+        vest: "Missing Safety Vest",
+        boots: "Missing Boots",
+        gloves: "Missing Gloves",
+        goggles: "Missing Goggles",
+    };
+
+    function escapeHtml(value) {
+        if (value === null || value === undefined) return "";
+        return String(value)
+            .replace(/&/g, "&amp;")
+            .replace(/</g, "&lt;")
+            .replace(/>/g, "&gt;")
+            .replace(/"/g, "&quot;")
+            .replace(/'/g, "&#039;");
+    }
+
+    function formatItemName(item) {
+        const norm = String(item || "").toLowerCase().replace(/[^a-z0-9]+/g, " ").trim();
+        return categoryNames[norm] || `Missing ${norm.charAt(0).toUpperCase() + norm.slice(1)}`;
+    }
+
+    function buildFilterQuery() {
+        const params = new URLSearchParams();
+        if (statusFilter?.value && statusFilter.value !== "all") params.set("status", statusFilter.value);
+        if (categoryFilter?.value && categoryFilter.value !== "all") params.set("item", categoryFilter.value);
+        if (locationFilter?.value && locationFilter.value !== "all") params.set("location", locationFilter.value);
+        if (departmentFilter?.value && departmentFilter.value !== "all") params.set("department", departmentFilter.value);
+        if (severityFilter?.value && severityFilter.value !== "all") params.set("severity", severityFilter.value);
+        if (fromFilter?.value) params.set("start_date", fromFilter.value);
+        if (toFilter?.value) params.set("end_date", toFilter.value);
+        if (searchInput?.value?.trim()) params.set("search", searchInput.value.trim());
+        if (sortBy?.value) params.set("sort_by", sortBy.value);
+        if (sortOrder?.value) params.set("sort_order", sortOrder.value);
+        return params;
+    }
+
+    async function loadMetrics() {
+        try {
+            const query = buildFilterQuery();
+            const metrics = await requestJson(`/api/violations/metrics?${query.toString()}`);
+            if (!metrics) return;
+
+            document.getElementById("metricTotalViolations").textContent = (metrics.total_violations ?? 0).toLocaleString();
+            document.getElementById("metricPendingViolations").textContent = (metrics.pending_violations ?? 0).toLocaleString();
+            document.getElementById("metricReviewedViolations").textContent = (metrics.reviewed_violations ?? 0).toLocaleString();
+            document.getElementById("metricResolvedViolations").textContent = (metrics.resolved_violations ?? 0).toLocaleString();
+
+            const rate = Number(metrics.resolution_rate ?? 0);
+            document.getElementById("metricResolutionRate").textContent = `${rate}%`;
+            const bar = document.getElementById("metricResolutionBar");
+            if (bar) {
+                bar.style.width = `${Math.max(0, Math.min(100, rate))}%`;
+                bar.parentElement?.setAttribute("aria-valuenow", String(rate));
+            }
+
+            // Populate Locations dropdown dynamically if empty
+            if (locationFilter && locationFilter.options.length <= 1 && metrics.available_locations?.length) {
+                const currentVal = locationFilter.value;
+                metrics.available_locations.forEach((loc) => {
+                    const opt = document.createElement("option");
+                    opt.value = loc;
+                    opt.textContent = loc;
+                    locationFilter.appendChild(opt);
+                });
+                locationFilter.value = currentVal;
+            }
+
+            // Populate Departments dropdown dynamically if empty
+            if (departmentFilter && departmentFilter.options.length <= 1 && metrics.available_departments?.length) {
+                const currentVal = departmentFilter.value;
+                metrics.available_departments.forEach((dept) => {
+                    const opt = document.createElement("option");
+                    opt.value = dept;
+                    opt.textContent = dept;
+                    departmentFilter.appendChild(opt);
+                });
+                departmentFilter.value = currentVal;
+            }
+
+            // Render Charts
+            renderCharts(metrics);
+        } catch (error) {
+            console.error("Failed to load violation metrics:", error);
+        }
+    }
+
+    function renderCharts(metrics) {
+        if (!window.Chart) return;
+
+        // Chart 1: Categories
+        const catCanvas = document.getElementById("categoryChart");
+        const catEmpty = document.getElementById("categoryEmpty");
+        chartInstances.get("category")?.destroy();
+        if (catCanvas && catEmpty) {
+            const items = metrics.by_category || [];
+            if (!items.length) {
+                catCanvas.hidden = true;
+                catEmpty.hidden = false;
+            } else {
+                catEmpty.hidden = true;
+                catCanvas.hidden = false;
+                const chart = new Chart(catCanvas, {
+                    type: "bar",
+                    data: {
+                        labels: items.map((i) => i.category || formatItemName(i.item)),
+                        datasets: [{
+                            label: "Violations",
+                            data: items.map((i) => i.count),
+                            backgroundColor: ["#b83e46", "#1f64a3", "#a96812", "#167c79", "#7c3aed"],
+                            borderRadius: 4,
+                        }],
+                    },
+                    options: {
+                        responsive: true,
+                        maintainAspectRatio: false,
+                        plugins: { legend: { display: false } },
+                        scales: {
+                            y: { beginAtZero: true, ticks: { precision: 0 } },
+                        },
+                    },
+                });
+                chartInstances.set("category", chart);
+            }
+        }
+
+        // Chart 2: Locations
+        const locCanvas = document.getElementById("locationChart");
+        const locEmpty = document.getElementById("locationEmpty");
+        chartInstances.get("location")?.destroy();
+        if (locCanvas && locEmpty) {
+            const locs = metrics.by_location || [];
+            if (!locs.length) {
+                locCanvas.hidden = true;
+                locEmpty.hidden = false;
+            } else {
+                locEmpty.hidden = true;
+                locCanvas.hidden = false;
+                const chart = new Chart(locCanvas, {
+                    type: "bar",
+                    data: {
+                        labels: locs.map((l) => l.location),
+                        datasets: [{
+                            label: "Violations",
+                            data: locs.map((l) => l.count),
+                            backgroundColor: "#1f64a3",
+                            borderRadius: 4,
+                        }],
+                    },
+                    options: {
+                        indexAxis: "y",
+                        responsive: true,
+                        maintainAspectRatio: false,
+                        plugins: { legend: { display: false } },
+                        scales: {
+                            x: { beginAtZero: true, ticks: { precision: 0 } },
+                        },
+                    },
+                });
+                chartInstances.set("location", chart);
+            }
+        }
+
+        // Chart 3: Trend
+        const trendCanvas = document.getElementById("trendChart");
+        const trendEmpty = document.getElementById("trendEmpty");
+        chartInstances.get("trend")?.destroy();
+        if (trendCanvas && trendEmpty) {
+            const trendData = metrics.trend || [];
+            if (!trendData.length) {
+                trendCanvas.hidden = true;
+                trendEmpty.hidden = false;
+            } else {
+                trendEmpty.hidden = true;
+                trendCanvas.hidden = false;
+                const chart = new Chart(trendCanvas, {
+                    type: "line",
+                    data: {
+                        labels: trendData.map((d) => d.date),
+                        datasets: [
+                            {
+                                label: "Detected Violations",
+                                data: trendData.map((d) => d.detected),
+                                borderColor: "#b83e46",
+                                backgroundColor: "rgba(184, 62, 70, 0.1)",
+                                tension: 0.3,
+                                fill: true,
+                            },
+                            {
+                                label: "Resolved",
+                                data: trendData.map((d) => d.resolved),
+                                borderColor: "#238269",
+                                backgroundColor: "rgba(35, 130, 105, 0.1)",
+                                tension: 0.3,
+                                fill: true,
+                            },
+                        ],
+                    },
+                    options: {
+                        responsive: true,
+                        maintainAspectRatio: false,
+                        plugins: { legend: { position: "top" } },
+                        scales: {
+                            y: { beginAtZero: true, ticks: { precision: 0 } },
+                        },
+                    },
+                });
+                chartInstances.set("trend", chart);
+            }
+        }
+
+        // Chart 4: Resolution Status Donut
+        const statusCanvas = document.getElementById("statusChart");
+        const statusEmpty = document.getElementById("statusEmpty");
+        chartInstances.get("status")?.destroy();
+        if (statusCanvas && statusEmpty) {
+            const pending = metrics.pending_violations || 0;
+            const reviewed = metrics.reviewed_violations || 0;
+            const resolved = metrics.resolved_violations || 0;
+            if (!pending && !reviewed && !resolved) {
+                statusCanvas.hidden = true;
+                statusEmpty.hidden = false;
+            } else {
+                statusEmpty.hidden = true;
+                statusCanvas.hidden = false;
+                const chart = new Chart(statusCanvas, {
+                    type: "doughnut",
+                    data: {
+                        labels: ["Pending", "In Review", "Resolved"],
+                        datasets: [{
+                            data: [pending, reviewed, resolved],
+                            backgroundColor: ["#d97706", "#2563eb", "#16a34a"],
+                            borderWidth: 2,
+                            borderColor: "#ffffff",
+                        }],
+                    },
+                    options: {
+                        responsive: true,
+                        maintainAspectRatio: false,
+                        plugins: {
+                            legend: { position: "bottom" },
+                        },
+                        cutout: "68%",
+                    },
+                });
+                chartInstances.set("status", chart);
+            }
+        }
+    }
+
+    async function loadTable() {
+        setNotice(noticeElm, "", false);
+        tableBody.innerHTML = `<tr><td colspan="10" class="table-loading-cell">Loading violation records...</td></tr>`;
+
+        try {
+            const query = buildFilterQuery();
+            query.set("page", String(currentPage));
+            query.set("limit", String(pageSize));
+
+            const res = await requestJson(`/api/violations?${query.toString()}`);
+            const items = res?.items || [];
+            totalRecords = res?.total || 0;
+            totalPages = Math.max(1, Math.ceil(totalRecords / pageSize));
+
+            updatePaginationInfo();
+
+            if (!items.length) {
+                tableBody.innerHTML = "";
+                emptyState.hidden = false;
+                emptyMsg.textContent = "No PPE violation records match the active search and filter criteria.";
+                return;
+            }
+
+            emptyState.hidden = true;
+            tableBody.innerHTML = "";
+
+            const annotatedMediaLoads = [];
+
+            items.forEach((item) => {
+                const tr = document.createElement("tr");
+
+                // 1. Detected Image
+                const tdImg = document.createElement("td");
+                const thumbWrap = makeElement("div", "thumb-preview-wrap");
+                if (item.annotated_filename) {
+                    const mediaUrl = `/api/results/${encodeURIComponent(item.analysis_id)}/annotated`;
+                    const imgElm = makeElement("img", "annotated-thumb");
+                    imgElm.alt = `Detection for ${item.violation_id}`;
+                    imgElm.loading = "lazy";
+                    thumbWrap.appendChild(imgElm);
+                    thumbWrap.title = "Click to enlarge detection image";
+                    thumbWrap.addEventListener("click", () => openMediaModal(item, mediaUrl));
+                    annotatedMediaLoads.push({ element: imgElm, url: mediaUrl });
+                } else {
+                    thumbWrap.innerHTML = `<span class="thumb-no-media">No Media</span>`;
+                }
+                tdImg.appendChild(thumbWrap);
+                tr.appendChild(tdImg);
+
+                // 2. Detection Date & Ref
+                const tdDate = document.createElement("td");
+                const dateText = formatDate(item.created_at);
+                const shortId = (item.violation_id || "").slice(0, 8);
+                tdDate.innerHTML = `<div><strong>${escapeHtml(dateText)}</strong></div><span class="violation-id-pill" title="${escapeHtml(item.violation_id)}">#${escapeHtml(shortId)}</span>`;
+                tr.appendChild(tdDate);
+
+                // 3. PPE Violation Type
+                const tdType = document.createElement("td");
+                const typeName = formatItemName(item.item);
+                tdType.innerHTML = `<span class="violation-type-badge">${escapeHtml(typeName)}</span>`;
+                tr.appendChild(tdType);
+
+                // 4. Location
+                const tdLoc = document.createElement("td");
+                tdLoc.textContent = item.location || "Unspecified Location";
+                tr.appendChild(tdLoc);
+
+                // 5. Department
+                const tdDept = document.createElement("td");
+                tdDept.textContent = item.department || "General Operations";
+                tr.appendChild(tdDept);
+
+                // 6. Worker Ref
+                const tdWorker = document.createElement("td");
+                tdWorker.innerHTML = `<code>${escapeHtml(item.person_id || "worker")}</code>`;
+                tr.appendChild(tdWorker);
+
+                // 7. Severity
+                const tdSev = document.createElement("td");
+                const sev = item.severity || "Medium";
+                const sevClass = `severity-${sev.toLowerCase()}`;
+                tdSev.innerHTML = `<span class="severity-badge ${sevClass}">${escapeHtml(sev)}</span>`;
+                tr.appendChild(tdSev);
+
+                // 8. Status
+                const tdStatus = document.createElement("td");
+                const st = (item.status || "pending").toLowerCase();
+                tdStatus.innerHTML = `<span class="status-badge status-${st}">${escapeHtml(st)}</span>`;
+                tr.appendChild(tdStatus);
+
+                // 9. Corrective Action & Remarks
+                const tdNotes = document.createElement("td");
+                const parts = [];
+                if (item.corrective_action) {
+                    parts.push(`<div><strong>Action:</strong> ${escapeHtml(item.corrective_action)}</div>`);
+                }
+                if (item.remarks) {
+                    parts.push(`<div class="muted-copy">${escapeHtml(item.remarks)}</div>`);
+                }
+                if (!parts.length) {
+                    parts.push(`<span class="muted-copy" style="font-size:11px;">Pending review notes</span>`);
+                }
+                tdNotes.innerHTML = parts.join("");
+                tr.appendChild(tdNotes);
+
+                // 10. Actions
+                const tdActions = document.createElement("td");
+                tdActions.className = "action-buttons-cell";
+                const reviewBtn = makeElement("button", "button button-primary button-small", "Review");
+                reviewBtn.type = "button";
+                reviewBtn.addEventListener("click", () => openReviewModal(item));
+
+                const viewLink = makeElement("a", "button button-quiet button-small", "Details →");
+                viewLink.href = `/analysis-detail?id=${encodeURIComponent(item.analysis_id)}`;
+                viewLink.title = "View complete model analysis";
+
+                tdActions.append(reviewBtn, viewLink);
+                tr.appendChild(tdActions);
+
+                tableBody.appendChild(tr);
+            });
+
+            // Load thumbnails with auth
+            annotatedMediaLoads.forEach(({ element, url }) => {
+                loadAuthenticatedMedia(element, url).catch(() => {});
+            });
+
+            if (filterSummary) {
+                filterSummary.textContent = `Showing page ${currentPage} of ${totalPages} · ${totalRecords} matching records`;
+            }
+        } catch (error) {
+            tableBody.innerHTML = `<tr><td colspan="10" class="table-loading-cell">Failed to load violations: ${escapeHtml(error.message)}</td></tr>`;
+            setNotice(noticeElm, error.message || "Failed to query violations.", true);
+        }
+    }
+
+    function updatePaginationInfo() {
+        if (pageNumElm) pageNumElm.textContent = `Page ${currentPage} of ${totalPages}`;
+        if (pageInfoElm) {
+            const start = totalRecords === 0 ? 0 : (currentPage - 1) * pageSize + 1;
+            const end = Math.min(totalRecords, currentPage * pageSize);
+            pageInfoElm.textContent = `Showing ${start}–${end} of ${totalRecords}`;
+        }
+        if (prevBtn) prevBtn.disabled = currentPage <= 1;
+        if (nextBtn) nextBtn.disabled = currentPage >= totalPages;
+    }
+
+    // Modal logic
+    const reviewModal = document.getElementById("violationReviewModal");
+    const reviewForm = document.getElementById("violationReviewForm");
+    const closeReviewBtn = document.getElementById("closeReviewModalBtn");
+    const cancelReviewBtn = document.getElementById("cancelReviewBtn");
+    const quickActionSelect = document.getElementById("modalQuickActionSelect");
+    const correctiveActionInput = document.getElementById("modalCorrectiveActionInput");
+    const statusSelect = document.getElementById("modalStatusSelect");
+    const remarksText = document.getElementById("modalRemarksText");
+    const modalNotice = document.getElementById("modalNotice");
+    const modalThumb = document.getElementById("modalMediaThumb");
+    const modalNoThumb = document.getElementById("modalNoThumb");
+    const viewFullMediaBtn = document.getElementById("viewFullMediaBtn");
+
+    async function openReviewModal(item) {
+        activeViolation = item;
+        setNotice(modalNotice, "", false);
+
+        document.getElementById("modalViolationId").textContent = item.violation_id;
+        document.getElementById("modalViolationType").textContent = formatItemName(item.item);
+        document.getElementById("modalPersonId").textContent = item.person_id || "worker";
+        document.getElementById("modalCreatedAt").textContent = formatDate(item.created_at);
+        document.getElementById("modalLocation").textContent = item.location || "Unspecified";
+        document.getElementById("modalDepartment").textContent = item.department || "General Operations";
+
+        const sevElm = document.getElementById("modalSeverityBadge");
+        if (sevElm) {
+            sevElm.textContent = item.severity || "Medium";
+            sevElm.className = `severity-badge severity-${(item.severity || "medium").toLowerCase()}`;
+        }
+
+        if (statusSelect) statusSelect.value = item.status || "pending";
+        if (correctiveActionInput) correctiveActionInput.value = item.corrective_action || "";
+        if (quickActionSelect) quickActionSelect.value = "";
+        if (remarksText) remarksText.value = item.remarks || "";
+
+        // Media thumbnail
+        if (modalThumb && modalNoThumb) {
+            if (item.annotated_filename) {
+                modalThumb.hidden = false;
+                modalNoThumb.hidden = true;
+                const mediaUrl = `/api/results/${encodeURIComponent(item.analysis_id)}/annotated`;
+                loadAuthenticatedMedia(modalThumb, mediaUrl).catch(() => {});
+                if (viewFullMediaBtn) {
+                    viewFullMediaBtn.hidden = false;
+                    viewFullMediaBtn.onclick = () => openMediaModal(item, mediaUrl);
+                }
+            } else {
+                modalThumb.hidden = true;
+                modalNoThumb.hidden = false;
+                if (viewFullMediaBtn) viewFullMediaBtn.hidden = true;
+            }
+        }
+
+        // Fetch Audit Trail
+        const timelineList = document.getElementById("modalAuditTimeline");
+        if (timelineList) {
+            timelineList.innerHTML = `<li class="timeline-loading">Loading audit trail...</li>`;
+            try {
+                const historyData = await requestJson(`/api/violations/${encodeURIComponent(item.violation_id)}/history`);
+                const events = historyData?.items || [];
+                if (!events.length) {
+                    timelineList.innerHTML = `<li class="timeline-item"><div class="timeline-content">No historical updates recorded.</div></li>`;
+                } else {
+                    timelineList.innerHTML = "";
+                    events.forEach((ev) => {
+                        const li = document.createElement("li");
+                        li.className = "timeline-item";
+                        const prev = ev.previous_status ? `${ev.previous_status} → ` : "";
+                        li.innerHTML = `
+                            <div class="timeline-content">
+                                <strong>Status: ${escapeHtml(prev)}${escapeHtml(ev.new_status)}</strong>
+                                ${ev.remarks ? `<p style="margin:2px 0 0;">${escapeHtml(ev.remarks)}</p>` : ""}
+                            </div>
+                            <div class="timeline-meta">
+                                ${escapeHtml(formatDate(ev.changed_at))} · User: ${escapeHtml(ev.changed_by || "system")}
+                            </div>
+                        `;
+                        timelineList.appendChild(li);
+                    });
+                }
+            } catch (err) {
+                timelineList.innerHTML = `<li class="timeline-item"><div class="timeline-content" style="color:var(--red);">Failed to load history: ${escapeHtml(err.message)}</div></li>`;
+            }
+        }
+
+        if (reviewModal && !reviewModal.open) {
+            reviewModal.showModal();
+        }
+    }
+
+    if (quickActionSelect && correctiveActionInput) {
+        quickActionSelect.addEventListener("change", () => {
+            if (quickActionSelect.value) {
+                correctiveActionInput.value = quickActionSelect.value;
+            }
+        });
+    }
+
+    if (closeReviewBtn) closeReviewBtn.addEventListener("click", () => reviewModal?.close());
+    if (cancelReviewBtn) cancelReviewBtn.addEventListener("click", () => reviewModal?.close());
+
+    if (reviewForm) {
+        reviewForm.addEventListener("submit", async (e) => {
+            e.preventDefault();
+            if (!activeViolation) return;
+
+            const saveBtn = document.getElementById("saveReviewBtn");
+            if (saveBtn) saveBtn.disabled = true;
+            setNotice(modalNotice, "", false);
+
+            try {
+                const newStatus = statusSelect?.value || "pending";
+                const actionText = correctiveActionInput?.value?.trim() || null;
+                const noteText = remarksText?.value?.trim() || null;
+
+                const payload = {
+                    status: newStatus,
+                    corrective_action: actionText,
+                    remarks: noteText,
+                };
+
+                await requestJson(`/api/violations/${encodeURIComponent(activeViolation.violation_id)}/status`, {
+                    method: "PATCH",
+                    headers: { "Content-Type": "application/json" },
+                    body: JSON.stringify(payload),
+                });
+
+                notifyViolationUpdated();
+
+                reviewModal?.close();
+                await Promise.all([loadTable(), loadMetrics()]);
+            } catch (err) {
+                setNotice(modalNotice, err.message || "Failed to update violation status.", true);
+            } finally {
+                if (saveBtn) saveBtn.disabled = false;
+            }
+        });
+    }
+
+    // Media Modal
+    const mediaModal = document.getElementById("violationMediaModal");
+    const closeMediaBtn = document.getElementById("closeMediaModalBtn");
+    const largeImg = document.getElementById("largeMediaImage");
+    const largeVid = document.getElementById("largeMediaVideo");
+    const downloadLink = document.getElementById("downloadMediaLink");
+    const largeCaption = document.getElementById("largeMediaCaption");
+
+    function openMediaModal(item, url) {
+        if (!mediaModal) return;
+        const isVideo = item.media_type === "video";
+        if (largeCaption) {
+            largeCaption.textContent = `${formatItemName(item.item)} · ${item.location || ""} · ${formatDate(item.created_at)}`;
+        }
+        if (isVideo) {
+            if (largeImg) largeImg.hidden = true;
+            if (largeVid) {
+                largeVid.hidden = false;
+                loadAuthenticatedMedia(largeVid, url).then((objUrl) => {
+                    if (downloadLink) downloadLink.href = objUrl || "#";
+                });
+            }
+        } else {
+            if (largeVid) largeVid.hidden = true;
+            if (largeImg) {
+                largeImg.hidden = false;
+                loadAuthenticatedMedia(largeImg, url).then((objUrl) => {
+                    if (downloadLink) downloadLink.href = objUrl || "#";
+                });
+            }
+        }
+        if (!mediaModal.open) mediaModal.showModal();
+    }
+    if (closeMediaBtn) closeMediaBtn.addEventListener("click", () => mediaModal?.close());
+
+    // Export Modal
+    const exportModal = document.getElementById("violationExportModal");
+    const openExportBtn = document.getElementById("openExportModalBtn");
+    const closeExportBtn = document.getElementById("closeExportModalBtn");
+    const cancelExportBtn = document.getElementById("cancelExportBtn");
+    const downloadExportBtn = document.getElementById("downloadExportBtn");
+    const exportScopeText = document.getElementById("exportScopeText");
+    const exportNotice = document.getElementById("exportNotice");
+    const exportProgress = document.getElementById("exportProgress");
+
+    if (openExportBtn && exportModal) {
+        openExportBtn.addEventListener("click", () => {
+            setNotice(exportNotice, "", false);
+            if (exportProgress) exportProgress.hidden = true;
+            if (exportScopeText) {
+                const query = buildFilterQuery();
+                const terms = [];
+                if (query.get("status")) terms.push(`Status: ${query.get("status")}`);
+                if (query.get("item")) terms.push(`Type: ${formatItemName(query.get("item"))}`);
+                if (query.get("location")) terms.push(`Location: ${query.get("location")}`);
+                if (query.get("department")) terms.push(`Dept: ${query.get("department")}`);
+                if (query.get("search")) terms.push(`Search: "${query.get("search")}"`);
+                exportScopeText.textContent = terms.length
+                    ? `Filters applied: ${terms.join(" · ")} (${totalRecords} records)`
+                    : `All recorded violations (${totalRecords} records)`;
+            }
+            if (!exportModal.open) exportModal.showModal();
+        });
+    }
+
+    if (closeExportBtn) closeExportBtn.addEventListener("click", () => exportModal?.close());
+    if (cancelExportBtn) cancelExportBtn.addEventListener("click", () => exportModal?.close());
+
+    if (downloadExportBtn) {
+        downloadExportBtn.addEventListener("click", async () => {
+            const formatInput = document.querySelector('input[name="exportFormat"]:checked');
+            const format = formatInput ? formatInput.value : "pdf";
+            const query = buildFilterQuery();
+
+            if (exportProgress) exportProgress.hidden = false;
+            setNotice(exportNotice, "", false);
+            downloadExportBtn.disabled = true;
+
+            try {
+                const endpoint = `/api/violations/export/${format}?${query.toString()}`;
+                const response = await VigilantAuth.authorizedFetch(endpoint);
+                if (!response.ok) {
+                    const err = await response.json().catch(() => ({ detail: "Export request failed." }));
+                    throw new Error(err.detail || "Export failed.");
+                }
+                const blob = await response.blob();
+                const url = URL.createObjectURL(blob);
+                const disposition = response.headers.get("Content-Disposition") || "";
+                let filename = `VigilantAI_Violations.${format === "excel" ? "xlsx" : format}`;
+                const match = disposition.match(/filename="?([^"]+)"?/);
+                if (match && match[1]) filename = match[1];
+
+                const a = document.createElement("a");
+                a.href = url;
+                a.download = filename;
+                document.body.appendChild(a);
+                a.click();
+                a.remove();
+                URL.revokeObjectURL(url);
+
+                exportModal?.close();
+            } catch (err) {
+                setNotice(exportNotice, err.message || "Export download failed.", true);
+            } finally {
+                if (exportProgress) exportProgress.hidden = true;
+                downloadExportBtn.disabled = false;
+            }
+        });
+    }
+
+    // Toggle charts button
+    const toggleChartsBtn = document.getElementById("toggleChartsBtn");
+    const chartsGrid = document.getElementById("violationsChartsGrid");
+    if (toggleChartsBtn && chartsGrid) {
+        toggleChartsBtn.addEventListener("click", () => {
+            const isHidden = chartsGrid.hidden;
+            chartsGrid.hidden = !isHidden;
+            toggleChartsBtn.textContent = isHidden ? "Hide Charts" : "Show Charts";
+            toggleChartsBtn.setAttribute("aria-expanded", String(isHidden));
+        });
+    }
+
+    // Filter controls
+    if (applyBtn) {
+        applyBtn.addEventListener("click", () => {
+            currentPage = 1;
+            loadTable();
+            loadMetrics();
+        });
+    }
+
+    if (resetBtn) {
+        resetBtn.addEventListener("click", () => {
+            if (searchInput) searchInput.value = "";
+            if (statusFilter) statusFilter.value = "all";
+            if (categoryFilter) categoryFilter.value = "all";
+            if (locationFilter) locationFilter.value = "all";
+            if (departmentFilter) departmentFilter.value = "all";
+            if (severityFilter) severityFilter.value = "all";
+            if (fromFilter) fromFilter.value = "";
+            if (toFilter) toFilter.value = "";
+            if (sortBy) sortBy.value = "created_at";
+            if (sortOrder) sortOrder.value = "desc";
+            currentPage = 1;
+            loadTable();
+            loadMetrics();
+        });
+    }
+
+    if (clearEmptyBtn) {
+        clearEmptyBtn.addEventListener("click", () => resetBtn?.click());
+    }
+
+    if (refreshBtn) {
+        refreshBtn.addEventListener("click", () => {
+            loadTable();
+            loadMetrics();
+        });
+    }
+
+    if (searchInput) {
+        let debounceTimer;
+        searchInput.addEventListener("input", () => {
+            clearTimeout(debounceTimer);
+            debounceTimer = setTimeout(() => {
+                currentPage = 1;
+                loadTable();
+                loadMetrics();
+            }, 350);
+        });
+    }
+
+    if (pageSizeSelect) {
+        pageSizeSelect.addEventListener("change", () => {
+            pageSize = parseInt(pageSizeSelect.value, 10) || 20;
+            currentPage = 1;
+            loadTable();
+        });
+    }
+
+    if (prevBtn) {
+        prevBtn.addEventListener("click", () => {
+            if (currentPage > 1) {
+                currentPage -= 1;
+                loadTable();
+            }
+        });
+    }
+
+    if (nextBtn) {
+        nextBtn.addEventListener("click", () => {
+            if (currentPage < totalPages) {
+                currentPage += 1;
+                loadTable();
+            }
+        });
+    }
+
+    // Listen for live resolution updates from other tabs
+    window.addEventListener("vigilantai-violation-resolution-updated", () => {
+        loadTable();
+        loadMetrics();
+    });
+    if ("BroadcastChannel" in window) {
+        const bc = new BroadcastChannel("vigilantai-analytics");
+        bc.addEventListener("message", (e) => {
+            if (e.data?.type === "violation-resolution-updated" || e.data?.type === "analysis-saved") {
+                loadTable();
+                loadMetrics();
+            }
+        });
+    }
+
+    function notifyViolationUpdated() {
+        try {
+            if ("BroadcastChannel" in window) {
+                const bc = new BroadcastChannel("vigilantai-analytics");
+                bc.postMessage({ type: "violation-resolution-updated" });
+                bc.close();
+            }
+            localStorage.setItem("vigilantai-violation-resolution-updated", String(Date.now()));
+            window.dispatchEvent(new CustomEvent("vigilantai-violation-resolution-updated"));
+        } catch {}
+    }
+
+    // Initial load
+    await Promise.all([loadMetrics(), loadTable()]);
+}
+
 async function startApplication() {
     await VigilantAuth.init();
     await VigilantAuth.requireAuth();
@@ -3324,6 +4129,7 @@ async function startApplication() {
     if (pageName === "home") initHomePage();
     if (pageName === "upload") initUploadPage();
     if (pageName === "workflow") initWorkflowPage();
+    if (pageName === "violations") initViolationMonitoringPage();
     if (pageName === "results" || pageName === "reports") initResultsPage();
     if (pageName === "analytics") initAnalyticsPage();
     if (pageName === "analysis-detail") initAnalysisDetailPage();

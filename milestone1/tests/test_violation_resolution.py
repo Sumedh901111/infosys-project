@@ -174,11 +174,16 @@ def test_database_enforces_violation_foreign_key(monkeypatch, tmp_path):
 def test_authenticated_violation_routes_are_owner_scoped(monkeypatch, tmp_path):
     from types import SimpleNamespace
 
-    import tiktoken
     from fastapi import HTTPException
     from fastapi.testclient import TestClient
 
-    monkeypatch.setattr(tiktoken, "get_encoding", lambda _name: SimpleNamespace(encode=lambda text, **_kwargs: list(text)))
+    try:
+        import tiktoken
+        monkeypatch.setattr(tiktoken, "get_encoding", lambda _name: SimpleNamespace(encode=lambda text, **_kwargs: list(text)))
+    except ModuleNotFoundError:
+        import sys
+        tiktoken = SimpleNamespace(get_encoding=lambda _name: SimpleNamespace(encode=lambda text, **_kwargs: list(text)))
+        monkeypatch.setitem(sys.modules, "tiktoken", tiktoken)
     monkeypatch.setattr(database, "RESULTS_DIR", tmp_path)
     monkeypatch.setattr(database, "DATABASE_PATH", tmp_path / "api-resolution.sqlite3")
     monkeypatch.setattr(database, "MEDIA_UPLOAD_DIR", tmp_path / "uploads")

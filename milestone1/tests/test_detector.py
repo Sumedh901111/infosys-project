@@ -1,7 +1,11 @@
 from __future__ import annotations
 
 import logging
+import threading
+from concurrent.futures import ThreadPoolExecutor
 from types import SimpleNamespace
+
+import pytest
 
 from backend.services import detector
 
@@ -79,6 +83,8 @@ def test_inference_retains_all_classes_and_logs_raw_and_filtered(monkeypatch, tm
     assert captured["conf"] == 0.25
     assert captured["classes"] == list(range(11))
     assert captured["stream"] is False
+    assert captured["imgsz"] == 416
+    assert captured["device"] == "cpu"
     assert "raw_model_detections=" in caplog.text
     assert "final_filtered_detections=" in caplog.text
     for class_id, class_name in CLASS_NAMES.items():
@@ -154,3 +160,24 @@ def test_video_annotation_records_one_frame_per_sample_and_preserves_duration(mo
     assert output["video_summary"]["person_detections"] == 3
     assert output["video_summary"]["unique_worker_count"] is None
     assert [item["frame_index"] for item in output["detections"] if item["class_name"] == "Person"] == [0, 2, 4]
+
+
+def test_inference_slot_rejects_concurrent_memory_intensive_request(monkeypatch, tmp_path):
+    entered = threading.Event()
+    release = threading.Event()
+
+    def blocked(_path, _media_type):
+        entered.set()
+        assert release.wait(timeout=5)
+        return {"detections": [], "annotated_filename": None, "video_summary": None}
+
+    monkeypatch.setattr(detector, "_run_ppe_inference_locked", blocked)
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        first = pool.submit(detector.run_ppe_inference, tmp_path / "one.jpg", "image")
+        assert entered.wait(timeout=5)
+        try:
+            with pytest.raises(detector.DetectorBusyError, match="retry this upload"):
+                detector.run_ppe_inference(tmp_path / "two.jpg", "image")
+        finally:
+            release.set()
+        assert first.result(timeout=5)["detections"] == []

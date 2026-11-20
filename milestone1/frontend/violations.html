@@ -1,0 +1,501 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <meta name="theme-color" content="#f3f6fa">
+    <title>Violation Monitoring | VigilantAI</title>
+    <link rel="stylesheet" href="/style.css?v=20261018-2">
+    <link rel="stylesheet" href="/enterprise.css?v=20261119-5">
+    <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.8/dist/chart.umd.min.js" defer></script>
+    <script src="/auth.js?v=20261102-1" defer></script>
+    <script src="/app.js?v=20261119-8" defer></script>
+</head>
+<body data-page="violations">
+    <div class="app-shell">
+        <aside class="side-rail">
+            <a class="brand" href="/" aria-label="VigilantAI overview">
+                <span class="brand-mark">V</span>
+                <span class="brand-copy"><strong>VigilantAI</strong><small>WORKPLACE SAFETY</small></span>
+            </a>
+            <nav class="primary-nav" aria-label="Main navigation"></nav>
+            <div class="rail-footer">
+                <span class="status-dot"></span>
+                <span id="railStatus">Checking system</span>
+            </div>
+        </aside>
+
+        <main class="page-main">
+            <header class="page-head">
+                <div>
+                    <p class="kicker">COMPLIANCE &amp; INCIDENT MANAGEMENT</p>
+                    <h1>Violation Monitoring</h1>
+                    <p class="page-summary">Real-time PPE violation tracking, review workflows, corrective actions, and audit logs.</p>
+                </div>
+                <div class="header-actions">
+                    <button type="button" class="button button-primary" id="openExportModalBtn">
+                        <svg class="button-icon" viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
+                        Export Report
+                    </button>
+                    <button type="button" class="button button-muted" id="refreshViolationsBtn">Refresh</button>
+                </div>
+            </header>
+
+            <!-- Summary KPIs -->
+            <section class="metric-grid violations-kpi-grid safety-kpi-grid" aria-label="Violation summary indicators" aria-live="polite">
+                <article class="metric safety-kpi">
+                    <span class="safety-kpi-title">
+                        <i class="safety-kpi-icon icon-red" aria-hidden="true">
+                            <svg viewBox="0 0 24 24"><path d="M12 9v4M12 17h.01M10.29 3.86 1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0z"/></svg>
+                        </i>
+                        Total Violations
+                    </span>
+                    <strong id="metricTotalViolations">--</strong>
+                    <small>Confirmed non-compliant detections</small>
+                </article>
+
+                <article class="metric safety-kpi">
+                    <span class="safety-kpi-title">
+                        <i class="safety-kpi-icon icon-amber" aria-hidden="true">
+                            <svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="10"/><polyline points="12 6 12 12 16 14"/></svg>
+                        </i>
+                        Pending Review
+                    </span>
+                    <strong id="metricPendingViolations">--</strong>
+                    <small>Awaiting supervisor or safety review</small>
+                </article>
+
+                <article class="metric safety-kpi">
+                    <span class="safety-kpi-title">
+                        <i class="safety-kpi-icon icon-blue" aria-hidden="true">
+                            <svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="10"/><line x1="12" y1="8" x2="12" y2="12"/><line x1="12" y1="16" x2="12.01" y2="16"/></svg>
+                        </i>
+                        In Review
+                    </span>
+                    <strong id="metricReviewedViolations">--</strong>
+                    <small>Under active inspection</small>
+                </article>
+
+                <article class="metric safety-kpi">
+                    <span class="safety-kpi-title">
+                        <i class="safety-kpi-icon icon-green" aria-hidden="true">
+                            <svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="m8 12 2.5 2.5L16 9"/></svg>
+                        </i>
+                        Resolved Violations
+                    </span>
+                    <strong id="metricResolvedViolations">--</strong>
+                    <small>Corrective action taken &amp; closed</small>
+                </article>
+
+                <article class="metric safety-kpi">
+                    <span class="safety-kpi-title">
+                        <i class="safety-kpi-icon icon-teal" aria-hidden="true">
+                            <svg viewBox="0 0 24 24"><path d="M12 3 20 6v5c0 5-3.4 8.3-8 10-4.6-1.7-8-5-8-10V6z"/><path d="m9 12 2 2 4-4"/></svg>
+                        </i>
+                        Resolution Rate
+                    </span>
+                    <strong id="metricResolutionRate">--%</strong>
+                    <div class="kpi-progress-bar-wrap">
+                        <div class="resolution-progress" role="progressbar" aria-label="Resolution percentage" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0">
+                            <span id="metricResolutionBar" style="width: 0%;"></span>
+                        </div>
+                    </div>
+                </article>
+            </section>
+
+            <!-- Visual Charts & Distributions -->
+            <section class="section-block violations-analytics-section" aria-label="Violation analytics and trends">
+                <div class="section-heading">
+                    <div class="analytics-title-group">
+                        <i class="analytics-heading-icon icon-blue" aria-hidden="true">
+                            <svg viewBox="0 0 24 24"><path d="M3 3v18h18M7 14l4-4 3 3 6-7"/><path d="M16 6h4v4"/></svg>
+                        </i>
+                        <div>
+                            <p class="kicker">DATABASE METRICS</p>
+                            <h2>Compliance Trends &amp; Distributions</h2>
+                        </div>
+                    </div>
+                    <button type="button" class="button button-quiet button-small" id="toggleChartsBtn" aria-expanded="true">
+                        Hide Charts
+                    </button>
+                </div>
+                <div id="violationsChartsGrid" class="chart-grid violations-chart-grid">
+                    <article class="panel chart-panel">
+                        <div class="panel-heading">
+                            <div class="analytics-title-group">
+                                <i class="analytics-heading-icon icon-red" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M12 3 22 20H2z"/><path d="M12 9v5m0 3h.01"/></svg></i>
+                                <div><p class="kicker">PPE CATEGORY</p><h3>Violations by Type</h3></div>
+                            </div>
+                        </div>
+                        <div class="chart-canvas-wrap">
+                            <canvas id="categoryChart" role="img" aria-label="Bar chart of violations by PPE category"></canvas>
+                            <p id="categoryEmpty" class="chart-empty" hidden>No violations in current filter.</p>
+                        </div>
+                    </article>
+
+                    <article class="panel chart-panel">
+                        <div class="panel-heading">
+                            <div class="analytics-title-group">
+                                <i class="analytics-heading-icon icon-blue" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M12 2a8 8 0 0 0-8 8c0 5.25 8 12 8 12s8-6.75 8-12a8 8 0 0 0-8-8zm0 11a3 3 0 1 1 0-6 3 3 0 0 1 0 6z"/></svg></i>
+                                <div><p class="kicker">SITE LOCATION</p><h3>Violations by Location</h3></div>
+                            </div>
+                        </div>
+                        <div class="chart-canvas-wrap">
+                            <canvas id="locationChart" role="img" aria-label="Horizontal bar chart of violations by site location"></canvas>
+                            <p id="locationEmpty" class="chart-empty" hidden>No location records in current filter.</p>
+                        </div>
+                    </article>
+
+                    <article class="panel chart-panel">
+                        <div class="panel-heading">
+                            <div class="analytics-title-group">
+                                <i class="analytics-heading-icon icon-teal" aria-hidden="true"><svg viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="18" rx="2" ry="2"/><line x1="16" y1="2" x2="16" y2="6"/><line x1="8" y1="2" x2="8" y2="6"/><line x1="3" y1="10" x2="21" y2="10"/></svg></i>
+                                <div><p class="kicker">TIMELINE</p><h3>Compliance &amp; Violation Trend</h3></div>
+                            </div>
+                        </div>
+                        <div class="chart-canvas-wrap">
+                            <canvas id="trendChart" role="img" aria-label="Line chart of detected vs resolved violations over time"></canvas>
+                            <p id="trendEmpty" class="chart-empty" hidden>No activity in selected date range.</p>
+                        </div>
+                    </article>
+
+                    <article class="panel chart-panel">
+                        <div class="panel-heading">
+                            <div class="analytics-title-group">
+                                <i class="analytics-heading-icon icon-green" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M22 11.08V12a10 10 0 1 1-5.93-9.14"/><polyline points="22 4 12 14.01 9 11.01"/></svg></i>
+                                <div><p class="kicker">WORKFLOW STATUS</p><h3>Resolution Breakdown</h3></div>
+                            </div>
+                        </div>
+                        <div class="chart-canvas-wrap chart-canvas-donut">
+                            <canvas id="statusChart" role="img" aria-label="Donut chart of violation resolution status"></canvas>
+                            <p id="statusEmpty" class="chart-empty" hidden>No status distribution available.</p>
+                        </div>
+                    </article>
+                </div>
+            </section>
+
+            <!-- Filters & Search Toolbar -->
+            <section class="panel filter-panel" aria-label="Search and filter violations">
+                <div class="violations-filter-toolbar">
+                    <div class="search-input-wrap">
+                        <svg class="search-icon" viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>
+                        <input type="search" id="violationSearchInput" placeholder="Search by Worker ID, File, Location, Department, or Notes..." aria-label="Search violations">
+                    </div>
+
+                    <div class="filter-controls-grid">
+                        <label>
+                            <span>Status</span>
+                            <select id="violationFilterStatus">
+                                <option value="all">All Statuses</option>
+                                <option value="pending">Pending</option>
+                                <option value="reviewed">Reviewed</option>
+                                <option value="resolved">Resolved</option>
+                            </select>
+                        </label>
+
+                        <label>
+                            <span>PPE Violation Type</span>
+                            <select id="violationFilterCategory">
+                                <option value="all">All Violation Types</option>
+                                <option value="helmet">Missing Helmet</option>
+                                <option value="vest">Missing Safety Vest</option>
+                                <option value="boots">Missing Boots</option>
+                                <option value="gloves">Missing Gloves</option>
+                                <option value="goggles">Missing Goggles</option>
+                            </select>
+                        </label>
+
+                        <label>
+                            <span>Location</span>
+                            <select id="violationFilterLocation">
+                                <option value="all">All Locations</option>
+                            </select>
+                        </label>
+
+                        <label>
+                            <span>Department</span>
+                            <select id="violationFilterDepartment">
+                                <option value="all">All Departments</option>
+                            </select>
+                        </label>
+
+                        <label>
+                            <span>Severity</span>
+                            <select id="violationFilterSeverity">
+                                <option value="all">All Severities</option>
+                                <option value="Critical">Critical</option>
+                                <option value="High">High</option>
+                                <option value="Medium">Medium</option>
+                                <option value="Low">Low</option>
+                            </select>
+                        </label>
+
+                        <label>
+                            <span>From</span>
+                            <input type="date" id="violationFilterFrom">
+                        </label>
+
+                        <label>
+                            <span>To</span>
+                            <input type="date" id="violationFilterTo">
+                        </label>
+
+                        <label>
+                            <span>Sort By</span>
+                            <select id="violationSortBy">
+                                <option value="created_at">Detection Date</option>
+                                <option value="severity">Severity</option>
+                                <option value="status">Status</option>
+                                <option value="location">Location</option>
+                                <option value="item">PPE Type</option>
+                            </select>
+                        </label>
+
+                        <label>
+                            <span>Order</span>
+                            <select id="violationSortOrder">
+                                <option value="desc">Newest / High First</option>
+                                <option value="asc">Oldest / Low First</option>
+                            </select>
+                        </label>
+                    </div>
+
+                    <div class="filter-actions-bar">
+                        <span id="violationFilterSummary" class="filter-summary-text">Loading violation records...</span>
+                        <div class="filter-buttons-group">
+                            <button type="button" class="button button-quiet" id="resetViolationsFilterBtn">Reset Filters</button>
+                            <button type="button" class="button button-primary" id="applyViolationsFilterBtn">Apply Filters</button>
+                        </div>
+                    </div>
+                </div>
+                <div id="violationsNotice" class="notice error" role="alert" hidden></div>
+            </section>
+
+            <!-- Violations Table -->
+            <section class="panel table-panel" aria-label="Violations list">
+                <div class="table-wrap">
+                    <table class="violations-table">
+                        <thead>
+                            <tr>
+                                <th style="width: 80px;">Detected Image</th>
+                                <th style="width: 140px;">Detection Date/Time</th>
+                                <th style="width: 140px;">PPE Violation</th>
+                                <th style="width: 130px;">Location</th>
+                                <th style="width: 130px;">Department</th>
+                                <th style="width: 90px;">Worker</th>
+                                <th style="width: 80px;">Severity</th>
+                                <th style="width: 95px;">Status</th>
+                                <th>Corrective Action &amp; Remarks</th>
+                                <th style="width: 120px; text-align: right;">Actions</th>
+                            </tr>
+                        </thead>
+                        <tbody id="violationsTableBody">
+                            <tr>
+                                <td colspan="10" class="table-loading-cell">Loading violation records from database...</td>
+                            </tr>
+                        </tbody>
+                    </table>
+                </div>
+
+                <!-- Empty State -->
+                <div id="violationsEmptyState" class="empty-state" hidden>
+                    <span class="empty-mark">✓</span>
+                    <h2>No Violations Found</h2>
+                    <p id="violationsEmptyMessage">No PPE violation records match the active search and filter criteria.</p>
+                    <button type="button" class="button button-muted" id="clearSearchEmptyBtn">Clear Filters</button>
+                </div>
+
+                <!-- Pagination -->
+                <div class="violations-pagination" id="violationsPaginationBar" aria-label="Violation pages">
+                    <div class="pagination-left">
+                        <label>
+                            Show
+                            <select id="violationsPageSize">
+                                <option value="10">10</option>
+                                <option value="20" selected>20</option>
+                                <option value="50">50</option>
+                            </select>
+                            per page
+                        </label>
+                        <span id="violationsPageInfo" class="muted-copy">Showing 0 of 0</span>
+                    </div>
+                    <div class="pagination-controls">
+                        <button type="button" class="button button-muted button-small" id="violationsPrevBtn" disabled>Previous</button>
+                        <span id="violationsPageNumber" class="page-indicator">Page 1 of 1</span>
+                        <button type="button" class="button button-muted button-small" id="violationsNextBtn" disabled>Next</button>
+                    </div>
+                </div>
+            </section>
+            <footer class="page-footer">VigilantAI · Workplace PPE Compliance &amp; Incident Monitoring</footer>
+        </main>
+    </div>
+
+    <!-- Review & Corrective Action Modal -->
+    <dialog id="violationReviewModal" class="modal-dialog review-modal" aria-labelledby="reviewModalTitle">
+        <form method="dialog" id="violationReviewForm" class="modal-content">
+            <div class="modal-header">
+                <div>
+                    <p class="kicker">INCIDENT REVIEW</p>
+                    <h2 id="reviewModalTitle">Review PPE Violation</h2>
+                </div>
+                <button type="button" class="modal-close-btn" id="closeReviewModalBtn" aria-label="Close dialog">&times;</button>
+            </div>
+            <div class="modal-body">
+                <div class="review-details-grid">
+                    <div class="review-thumb-col">
+                        <div class="modal-media-wrap" id="modalMediaPreviewWrap">
+                            <img id="modalMediaThumb" class="modal-thumb-img" alt="Detected violation" src="" hidden>
+                            <span id="modalNoThumb" class="modal-no-thumb">No Image</span>
+                        </div>
+                        <button type="button" class="button button-muted button-small button-block" id="viewFullMediaBtn">View Annotated Output</button>
+                    </div>
+                    <div class="review-meta-col">
+                        <div class="meta-row"><span class="meta-label">Violation ID:</span> <strong id="modalViolationId">--</strong></div>
+                        <div class="meta-row"><span class="meta-label">Violation Type:</span> <span id="modalViolationType" class="badge-item">--</span></div>
+                        <div class="meta-row"><span class="meta-label">Worker / Ref:</span> <span id="modalPersonId">--</span></div>
+                        <div class="meta-row"><span class="meta-label">Detection Time:</span> <span id="modalCreatedAt">--</span></div>
+                        <div class="meta-row"><span class="meta-label">Location:</span> <span id="modalLocation">--</span></div>
+                        <div class="meta-row"><span class="meta-label">Department:</span> <span id="modalDepartment">--</span></div>
+                        <div class="meta-row"><span class="meta-label">Severity:</span> <span id="modalSeverityBadge" class="severity-badge">--</span></div>
+                    </div>
+                </div>
+
+                <div class="modal-form-fields">
+                    <label>
+                        <span class="field-title">Status:</span>
+                        <select id="modalStatusSelect" required>
+                            <option value="pending">Pending (Action Required)</option>
+                            <option value="reviewed">Reviewed (In Progress)</option>
+                            <option value="resolved">Resolved (Corrective Action Completed)</option>
+                        </select>
+                    </label>
+
+                    <label>
+                        <span class="field-title">Corrective Action Taken:</span>
+                        <select id="modalQuickActionSelect">
+                            <option value="">-- Choose Common Action or Type Below --</option>
+                            <option value="Mandatory hardhat issued immediately on site">Mandatory hardhat issued immediately on site</option>
+                            <option value="High-visibility safety vest provided &amp; verified">High-visibility safety vest provided &amp; verified</option>
+                            <option value="Approved protective eyewear / goggles supplied">Approved protective eyewear / goggles supplied</option>
+                            <option value="Worker completed PPE safety re-briefing">Worker completed PPE safety re-briefing</option>
+                            <option value="Damaged PPE replaced from tool crib">Damaged PPE replaced from tool crib</option>
+                            <option value="Worker reassigned to non-hazardous area">Worker reassigned to non-hazardous area</option>
+                            <option value="Safety violation notice issued to subcontractor">Safety violation notice issued to subcontractor</option>
+                        </select>
+                        <input type="text" id="modalCorrectiveActionInput" placeholder="Specify corrective action taken..." maxlength="500">
+                    </label>
+
+                    <label>
+                        <span class="field-title">Reviewer Remarks / Investigation Notes:</span>
+                        <textarea id="modalRemarksText" rows="3" placeholder="Enter findings, supervisor notes, or resolution justification..." maxlength="1000"></textarea>
+                    </label>
+                </div>
+
+                <div class="audit-history-section">
+                    <div class="audit-history-heading">
+                        <span class="kicker">AUDIT TRAIL</span>
+                        <h3>Resolution History</h3>
+                    </div>
+                    <ul class="audit-timeline" id="modalAuditTimeline">
+                        <li class="timeline-loading">Loading audit trail...</li>
+                    </ul>
+                </div>
+            </div>
+            <div class="modal-footer">
+                <div id="modalNotice" class="notice error" hidden></div>
+                <button type="button" class="button button-quiet" id="cancelReviewBtn">Cancel</button>
+                <button type="submit" class="button button-primary" id="saveReviewBtn">Save Changes</button>
+            </div>
+        </form>
+    </dialog>
+
+    <!-- Large Media View Dialog -->
+    <dialog id="violationMediaModal" class="modal-dialog media-preview-modal" aria-labelledby="mediaModalTitle">
+        <div class="modal-content">
+            <div class="modal-header">
+                <div>
+                    <p class="kicker">ANNOTATED INSPECTION OUTPUT</p>
+                    <h2 id="mediaModalTitle">Detection View</h2>
+                </div>
+                <button type="button" class="modal-close-btn" id="closeMediaModalBtn" aria-label="Close dialog">&times;</button>
+            </div>
+            <div class="modal-body media-modal-body">
+                <div class="media-container" id="largeMediaContainer">
+                    <img id="largeMediaImage" src="" alt="Annotated detection preview" hidden>
+                    <video id="largeMediaVideo" controls playsinline hidden></video>
+                </div>
+            </div>
+            <div class="modal-footer">
+                <span id="largeMediaCaption" class="muted-copy"></span>
+                <a id="downloadMediaLink" class="button button-muted button-small" href="#" download>Download Media</a>
+            </div>
+        </div>
+    </dialog>
+
+    <!-- Report Export Modal -->
+    <dialog id="violationExportModal" class="modal-dialog export-modal" aria-labelledby="exportModalTitle">
+        <div class="modal-content">
+            <div class="modal-header">
+                <div>
+                    <p class="kicker">REPORT GENERATION</p>
+                    <h2 id="exportModalTitle">Export Violation Report</h2>
+                </div>
+                <button type="button" class="modal-close-btn" id="closeExportModalBtn" aria-label="Close dialog">&times;</button>
+            </div>
+            <div class="modal-body">
+                <p class="body-text">Generate a comprehensive PPE violation and corrective action report with your currently active filters:</p>
+                <div class="export-scope-box" id="exportFilterSummaryBox">
+                    <span id="exportScopeText">All recorded violations</span>
+                </div>
+
+                <div class="export-options-list">
+                    <label class="export-option-card">
+                        <input type="radio" name="exportFormat" value="pdf" checked>
+                        <div class="option-content">
+                            <span class="option-icon icon-red">PDF</span>
+                            <div>
+                                <strong>PDF Audit Report</strong>
+                                <small>Formatted presentation document with summary KPIs, distribution breakdowns, and violation records table.</small>
+                            </div>
+                        </div>
+                    </label>
+
+                    <label class="export-option-card">
+                        <input type="radio" name="exportFormat" value="excel">
+                        <div class="option-content">
+                            <span class="option-icon icon-green">XLSX</span>
+                            <div>
+                                <strong>Excel Spreadsheet (.xlsx)</strong>
+                                <small>Full multi-tab workbook with Violations data sheet and Summary KPIs &amp; metrics sheet.</small>
+                            </div>
+                        </div>
+                    </label>
+
+                    <label class="export-option-card">
+                        <input type="radio" name="exportFormat" value="csv">
+                        <div class="option-content">
+                            <span class="option-icon icon-blue">CSV</span>
+                            <div>
+                                <strong>CSV Data Export</strong>
+                                <small>Universal comma-separated spreadsheet data for external analytics or ERP integration.</small>
+                            </div>
+                        </div>
+                    </label>
+                </div>
+
+                <div id="exportProgress" class="progress-wrap" hidden>
+                    <span id="exportProgressLabel">Generating report file...</span>
+                    <div class="progress-track"><div id="exportProgressBar" class="progress-bar progress-indeterminate"></div></div>
+                </div>
+                <div id="exportNotice" class="notice error" hidden></div>
+            </div>
+            <div class="modal-footer">
+                <button type="button" class="button button-quiet" id="cancelExportBtn">Cancel</button>
+                <button type="button" class="button button-primary" id="downloadExportBtn">
+                    Download File
+                </button>
+            </div>
+        </div>
+    </dialog>
+</body>
+</html>

@@ -33,6 +33,7 @@ The current rule defaults are assumptions for a generic site, not a substitute f
 - Required items: `helmet,vest,gloves,goggles,boots` (`VIGILANTAI_REQUIRED_PPE`)
 - Minimum PPE evidence confidence: `0.70` (`VIGILANTAI_PPE_CONFIDENCE`)
 - Minimum person-box confidence: `0.40` (`VIGILANTAI_PERSON_CONFIDENCE`)
+- Inference image size: `416` pixels (`VIGILANTAI_INFERENCE_IMGSZ`, bounded to 320–640; default 416)
 - Default item weights: equal weights; override with a JSON object in `VIGILANTAI_PPE_WEIGHTS`, for example `{"helmet": 2, "vest": 1}`
 
 For each image, a PPE item's box center must fall inside exactly one qualifying `Person` box. If it falls inside zero or multiple person boxes, it is left unassigned. The system scores only configured items with unambiguous, above-threshold evidence: a positive PPE class means present, and an explicit matching class such as `no_helmet` means missing. Both signals together are conflicting evidence. An absent detection, a low-confidence detection, and the general `none` class do not prove a violation.
@@ -47,5 +48,7 @@ export VIGILANTAI_PPE_CONFIDENCE="0.70"
 export VIGILANTAI_PERSON_CONFIDENCE="0.40"
 export VIGILANTAI_PPE_WEIGHTS='{"helmet": 1, "vest": 1, "gloves": 1, "goggles": 1, "boots": 1}'
 ```
+
+The Render Free configuration forces CPU inference and uses an inference image size of 416 to reduce activation memory relative to 640. This keeps the same trained checkpoint and classes, but lower resolution can change detections and may reduce recall for small or distant PPE. It is a resource tradeoff, not an accuracy-equivalent setting; validate against the deployment image set before relying on its results. Video analysis samples every fifth frame by default, accepts videos up to 60 seconds, and stops at 180 sampled frames (about 30 seconds at 30 fps with the default sampling interval). Media uploads are limited to 25 MiB, image/video sides to 8192 pixels, and image/frame area to 20 megapixels.
 
 The assessment is stored once on the analysis record. Existing records are migrated with a nullable assessment field and are not retroactively scored. Analytics counts only saved assessments and exposes score samples, trends, risk bands, and explicit negative-class evidence separately from raw detections.

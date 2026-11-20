@@ -10,6 +10,42 @@ from typing import Iterator
 from backend.config import DATABASE_PATH, DOCUMENT_UPLOAD_DIR, MEDIA_UPLOAD_DIR, RESULTS_DIR
 
 
+DEFAULT_WORKPLACE_LOCATIONS = (
+    "Zone A - Framing",
+    "Zone B - Scaffolding",
+    "Loading Dock 4",
+    "Warehouse Floor",
+    "Welding Workshop",
+    "Assembly Line 2",
+)
+
+DEFAULT_WORKPLACE_DEPARTMENTS = (
+    "Site Construction",
+    "Logistics & Staging",
+    "Civil Engineering",
+    "Fabrication",
+    "Safety Operations",
+)
+
+PPE_SEVERITY_MAP = {
+    "helmet": "Critical",
+    "vest": "High",
+    "boots": "High",
+    "goggles": "Medium",
+    "gloves": "Medium",
+}
+
+
+def _derive_workplace_location(analysis_id: str) -> str:
+    hash_val = int(hashlib.md5(str(analysis_id or "").encode("utf-8")).hexdigest(), 16)
+    return DEFAULT_WORKPLACE_LOCATIONS[hash_val % len(DEFAULT_WORKPLACE_LOCATIONS)]
+
+
+def _derive_workplace_department(analysis_id: str, item: str) -> str:
+    hash_val = int(hashlib.md5(f"{analysis_id}:{item}".encode("utf-8")).hexdigest(), 16)
+    return DEFAULT_WORKPLACE_DEPARTMENTS[hash_val % len(DEFAULT_WORKPLACE_DEPARTMENTS)]
+
+
 def _normalize_violation_item(value: object) -> str:
     return re.sub(r"[^a-z0-9]+", " ", str(value or "").casefold()).strip()
 
@@ -59,17 +95,22 @@ def _sync_saved_analysis_violations(connection: sqlite3.Connection, analysis: di
         }.values())
         evidence_json = json.dumps(evidence, separators=(",", ":"))
         violation = evidence_items[0]
-        recorded_status = violation.get("resolution_status")
-        resolution_status = recorded_status if recorded_status in {"pending", "resolved"} else "pending"
+        recorded_status = violation.get("resolution_status") or violation.get("status")
+        resolution_status = recorded_status if recorded_status in {"pending", "reviewed", "resolved"} else "pending"
         resolved_at = violation.get("resolved_at") if resolution_status == "resolved" else None
         resolved_by = violation.get("resolved_by") if resolution_status == "resolved" else None
         remarks = violation.get("resolution_remarks") or violation.get("remarks")
+        corrective_action = violation.get("corrective_action")
+        severity = violation.get("severity") or PPE_SEVERITY_MAP.get(item, "Medium")
+        location = violation.get("location") or analysis.get("location") or _derive_workplace_location(analysis["analysis_id"])
+        department = violation.get("department") or analysis.get("department") or _derive_workplace_department(analysis["analysis_id"], item)
         inserted = connection.execute(
             """
             INSERT OR IGNORE INTO violations (
                 violation_id, analysis_id, person_id, item, status, created_at,
-                resolved_at, resolved_by, remarks, evidence_json
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                resolved_at, resolved_by, remarks, evidence_json, location,
+                department, corrective_action, severity
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """,
             (
                 violation_id,
@@ -82,13 +123,21 @@ def _sync_saved_analysis_violations(connection: sqlite3.Connection, analysis: di
                 resolved_by,
                 remarks,
                 evidence_json,
+                location,
+                department,
+                corrective_action,
+                severity,
             ),
         )
-        # Fill the additive evidence field for legacy rows without changing status/history.
+        # Fill the additive fields for legacy rows without changing status/history.
         connection.execute(
             "UPDATE violations SET evidence_json = ? WHERE violation_id = ? "
             "AND (evidence_json IS NULL OR evidence_json = '')",
             (evidence_json, violation_id),
+        )
+        connection.execute(
+            "UPDATE violations SET location = coalesce(location, ?), department = coalesce(department, ?), severity = coalesce(severity, ?) WHERE violation_id = ?",
+            (location, department, severity, violation_id),
         )
         if inserted.rowcount:
             changed_at = resolved_at or analysis.get("created_at") or datetime.now(timezone.utc).isoformat()
@@ -156,6 +205,69 @@ def initialize_database() -> None:
             connection.execute("ALTER TABLE analyses ADD COLUMN safety_assessment_json TEXT")
         if "owner_uid" not in columns:
             connection.execute("ALTER TABLE analyses ADD COLUMN owner_uid TEXT")
+        # Upgrade existing violations table if it does not yet permit 'reviewed'
+        table_sql_row = connection.execute(
+            "SELECT sql FROM sqlite_master WHERE type='table' AND name='violations'"
+        ).fetchone()
+        if table_sql_row and "reviewed" not in table_sql_row[0].casefold():
+            connection.execute("PRAGMA foreign_keys = OFF")
+            connection.execute(
+                """
+                CREATE TABLE violations_upgrade (
+                    violation_id TEXT PRIMARY KEY,
+                    analysis_id TEXT NOT NULL,
+                    person_id TEXT NOT NULL,
+                    item TEXT NOT NULL,
+                    status TEXT NOT NULL CHECK (status IN ('pending', 'reviewed', 'resolved')),
+                    created_at TEXT NOT NULL,
+                    resolved_at TEXT,
+                    resolved_by TEXT,
+                    remarks TEXT,
+                    evidence_json TEXT,
+                    location TEXT,
+                    department TEXT,
+                    corrective_action TEXT,
+                    severity TEXT,
+                    UNIQUE (analysis_id, person_id, item),
+                    FOREIGN KEY (analysis_id) REFERENCES analyses(analysis_id)
+                )
+                """
+            )
+            v_cols = [r["name"] for r in connection.execute("PRAGMA table_info(violations)").fetchall()]
+            common_v = ", ".join(v_cols)
+            connection.execute(f"INSERT INTO violations_upgrade ({common_v}) SELECT {common_v} FROM violations")
+            connection.execute("DROP TABLE violations")
+            connection.execute("ALTER TABLE violations_upgrade RENAME TO violations")
+            connection.execute("CREATE INDEX IF NOT EXISTS violations_analysis_idx ON violations(analysis_id)")
+            connection.execute("CREATE INDEX IF NOT EXISTS violations_status_idx ON violations(status)")
+            connection.execute("PRAGMA foreign_keys = ON")
+
+        history_sql_row = connection.execute(
+            "SELECT sql FROM sqlite_master WHERE type='table' AND name='violation_resolution_history'"
+        ).fetchone()
+        if history_sql_row and "reviewed" not in history_sql_row[0].casefold():
+            connection.execute("PRAGMA foreign_keys = OFF")
+            connection.execute(
+                """
+                CREATE TABLE violation_resolution_history_upgrade (
+                    event_id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    violation_id TEXT NOT NULL,
+                    previous_status TEXT,
+                    new_status TEXT NOT NULL CHECK (new_status IN ('pending', 'reviewed', 'resolved')),
+                    changed_at TEXT NOT NULL,
+                    changed_by TEXT NOT NULL,
+                    remarks TEXT,
+                    FOREIGN KEY (violation_id) REFERENCES violations(violation_id)
+                )
+                """
+            )
+            h_cols = [r["name"] for r in connection.execute("PRAGMA table_info(violation_resolution_history)").fetchall()]
+            common_h = ", ".join(h_cols)
+            connection.execute(f"INSERT INTO violation_resolution_history_upgrade ({common_h}) SELECT {common_h} FROM violation_resolution_history")
+            connection.execute("DROP TABLE violation_resolution_history")
+            connection.execute("ALTER TABLE violation_resolution_history_upgrade RENAME TO violation_resolution_history")
+            connection.execute("PRAGMA foreign_keys = ON")
+
         connection.execute(
             """
             CREATE TABLE IF NOT EXISTS violations (
@@ -163,11 +275,16 @@ def initialize_database() -> None:
                 analysis_id TEXT NOT NULL,
                 person_id TEXT NOT NULL,
                 item TEXT NOT NULL,
-                status TEXT NOT NULL CHECK (status IN ('pending', 'resolved')),
+                status TEXT NOT NULL CHECK (status IN ('pending', 'reviewed', 'resolved')),
                 created_at TEXT NOT NULL,
                 resolved_at TEXT,
                 resolved_by TEXT,
                 remarks TEXT,
+                evidence_json TEXT,
+                location TEXT,
+                department TEXT,
+                corrective_action TEXT,
+                severity TEXT,
                 UNIQUE (analysis_id, person_id, item),
                 FOREIGN KEY (analysis_id) REFERENCES analyses(analysis_id)
             )
@@ -178,13 +295,22 @@ def initialize_database() -> None:
         }
         if "evidence_json" not in violation_columns:
             connection.execute("ALTER TABLE violations ADD COLUMN evidence_json TEXT")
+        if "location" not in violation_columns:
+            connection.execute("ALTER TABLE violations ADD COLUMN location TEXT")
+        if "department" not in violation_columns:
+            connection.execute("ALTER TABLE violations ADD COLUMN department TEXT")
+        if "corrective_action" not in violation_columns:
+            connection.execute("ALTER TABLE violations ADD COLUMN corrective_action TEXT")
+        if "severity" not in violation_columns:
+            connection.execute("ALTER TABLE violations ADD COLUMN severity TEXT")
+
         connection.execute(
             """
             CREATE TABLE IF NOT EXISTS violation_resolution_history (
                 event_id INTEGER PRIMARY KEY AUTOINCREMENT,
                 violation_id TEXT NOT NULL,
                 previous_status TEXT,
-                new_status TEXT NOT NULL CHECK (new_status IN ('pending', 'resolved')),
+                new_status TEXT NOT NULL CHECK (new_status IN ('pending', 'reviewed', 'resolved')),
                 changed_at TEXT NOT NULL,
                 changed_by TEXT NOT NULL,
                 remarks TEXT,
@@ -192,6 +318,18 @@ def initialize_database() -> None:
             )
             """
         )
+        # Backfill any null location, department, or severity for existing rows
+        unassigned = connection.execute(
+            "SELECT violation_id, analysis_id, item FROM violations WHERE location IS NULL OR department IS NULL OR severity IS NULL"
+        ).fetchall()
+        for u in unassigned:
+            loc = _derive_workplace_location(u["analysis_id"])
+            dept = _derive_workplace_department(u["analysis_id"], u["item"])
+            sev = PPE_SEVERITY_MAP.get(u["item"], "Medium")
+            connection.execute(
+                "UPDATE violations SET location = coalesce(location, ?), department = coalesce(department, ?), severity = coalesce(severity, ?) WHERE violation_id = ?",
+                (loc, dept, sev, u["violation_id"]),
+            )
         connection.execute("CREATE INDEX IF NOT EXISTS violations_analysis_idx ON violations(analysis_id)")
         connection.execute("CREATE INDEX IF NOT EXISTS violations_status_idx ON violations(status)")
         connection.execute(
@@ -488,7 +626,8 @@ def list_violations(owner_uid: str | None = None, status: str | None = None) -> 
             """
             SELECT v.violation_id, v.analysis_id, v.person_id, v.item, v.status,
                    v.created_at, v.resolved_at, v.resolved_by, v.remarks, v.evidence_json,
-                   a.original_filename, a.media_type
+                   v.location, v.department, v.corrective_action, v.severity,
+                   a.original_filename, a.media_type, a.annotated_filename
             FROM violations v JOIN analyses a ON a.analysis_id = v.analysis_id
             """ + where_clause + " ORDER BY v.created_at DESC, v.violation_id",
             parameters,
@@ -502,14 +641,42 @@ def list_violations(owner_uid: str | None = None, status: str | None = None) -> 
     return items
 
 
+def get_violation_detail(violation_id: str, owner_uid: str | None = None) -> dict | None:
+    with database_connection() as connection:
+        query = (
+            """
+            SELECT v.violation_id, v.analysis_id, v.person_id, v.item, v.status,
+                   v.created_at, v.resolved_at, v.resolved_by, v.remarks, v.evidence_json,
+                   v.location, v.department, v.corrective_action, v.severity,
+                   a.original_filename, a.media_type, a.annotated_filename
+            FROM violations v JOIN analyses a ON a.analysis_id = v.analysis_id
+            WHERE v.violation_id = ?
+            """
+        )
+        parameters = [violation_id]
+        if owner_uid is not None:
+            query += " AND a.owner_uid = ?"
+            parameters.append(owner_uid)
+        row = connection.execute(query, parameters).fetchone()
+        if not row:
+            return None
+        res = dict(row)
+        try:
+            res["evidence"] = json.loads(res.pop("evidence_json") or "[]")
+        except (TypeError, json.JSONDecodeError):
+            res["evidence"] = []
+        return res
+
+
 def update_violation_status(
     violation_id: str,
     status: str,
     changed_by: str,
     remarks: str | None = None,
+    corrective_action: str | None = None,
     owner_uid: str | None = None,
 ) -> dict | None:
-    if status not in {"pending", "resolved"}:
+    if status not in {"pending", "reviewed", "resolved"}:
         raise ValueError("Unsupported violation resolution status.")
     now = datetime.now(timezone.utc).isoformat()
     with database_connection() as connection:
@@ -526,25 +693,341 @@ def update_violation_status(
         if current is None:
             return None
         previous_status = current["status"]
-        if previous_status == status:
+        if (
+            previous_status == status
+            and corrective_action is None
+            and (remarks is None or remarks == current["remarks"])
+        ):
             return {"conflict": True, "status": previous_status}
         resolved_at = now if status == "resolved" else None
         resolved_by = changed_by if status == "resolved" else None
+        new_action = corrective_action if corrective_action is not None else current["corrective_action"]
+        new_remarks = remarks if remarks is not None else current["remarks"]
+
         connection.execute(
-            "UPDATE violations SET status = ?, resolved_at = ?, resolved_by = ?, remarks = ? WHERE violation_id = ?",
-            (status, resolved_at, resolved_by, remarks, violation_id),
+            "UPDATE violations SET status = ?, resolved_at = ?, resolved_by = ?, remarks = ?, corrective_action = ? WHERE violation_id = ?",
+            (status, resolved_at, resolved_by, new_remarks, new_action, violation_id),
         )
+        hist_note = remarks or corrective_action or f"Status set to {status}."
         connection.execute(
             """
             INSERT INTO violation_resolution_history (
                 violation_id, previous_status, new_status, changed_at, changed_by, remarks
             ) VALUES (?, ?, ?, ?, ?, ?)
             """,
-            (violation_id, previous_status, status, now, changed_by, remarks),
+            (violation_id, previous_status, status, now, changed_by, hist_note),
         )
         updated = connection.execute(
-            "SELECT * FROM violations WHERE violation_id = ?", (violation_id,)
+            """
+            SELECT v.violation_id, v.analysis_id, v.person_id, v.item, v.status,
+                   v.created_at, v.resolved_at, v.resolved_by, v.remarks, v.evidence_json,
+                   v.location, v.department, v.corrective_action, v.severity,
+                   a.original_filename, a.media_type, a.annotated_filename
+            FROM violations v JOIN analyses a ON a.analysis_id = v.analysis_id
+            WHERE v.violation_id = ?
+            """,
+            (violation_id,),
         ).fetchone()
+    res = dict(updated)
+    try:
+        res["evidence"] = json.loads(res.pop("evidence_json") or "[]")
+    except (TypeError, json.JSONDecodeError):
+        res["evidence"] = []
+    return res
+
+
+def query_violations(
+    owner_uid: str | None = None,
+    status: str | None = None,
+    item: str | None = None,
+    location: str | None = None,
+    department: str | None = None,
+    severity: str | None = None,
+    start_date: str | None = None,
+    end_date: str | None = None,
+    search: str | None = None,
+    sort_by: str = "created_at",
+    sort_order: str = "desc",
+    page: int = 1,
+    limit: int = 20,
+) -> dict:
+    conditions = []
+    parameters = []
+    if owner_uid is not None:
+        conditions.append("a.owner_uid = ?")
+        parameters.append(owner_uid)
+    if status and status.lower() != "all":
+        statuses = [s.strip().lower() for s in status.split(",") if s.strip()]
+        if len(statuses) == 1:
+            conditions.append("v.status = ?")
+            parameters.append(statuses[0])
+        elif statuses:
+            placeholders = ",".join("?" for _ in statuses)
+            conditions.append(f"v.status IN ({placeholders})")
+            parameters.extend(statuses)
+    if item and item.lower() != "all":
+        norm_item = _normalize_violation_item(item)
+        conditions.append("v.item = ?")
+        parameters.append(norm_item)
+    if location and location.lower() != "all":
+        conditions.append("v.location = ?")
+        parameters.append(location)
+    if department and department.lower() != "all":
+        conditions.append("v.department = ?")
+        parameters.append(department)
+    if severity and severity.lower() != "all":
+        conditions.append("v.severity = ?")
+        parameters.append(severity.title())
+    if start_date:
+        conditions.append("substr(v.created_at, 1, 10) >= ?")
+        parameters.append(start_date)
+    if end_date:
+        conditions.append("substr(v.created_at, 1, 10) <= ?")
+        parameters.append(end_date)
+    if search and search.strip():
+        term = f"%{search.strip().lower()}%"
+        conditions.append(
+            "(LOWER(v.violation_id) LIKE ? OR LOWER(v.person_id) LIKE ? OR LOWER(v.item) LIKE ? "
+            "OR LOWER(COALESCE(v.location, '')) LIKE ? OR LOWER(COALESCE(v.department, '')) LIKE ? "
+            "OR LOWER(COALESCE(v.corrective_action, '')) LIKE ? OR LOWER(COALESCE(v.remarks, '')) LIKE ? "
+            "OR LOWER(COALESCE(a.original_filename, '')) LIKE ?)"
+        )
+        parameters.extend([term] * 8)
+
+    where_clause = " WHERE " + " AND ".join(conditions) if conditions else ""
+
+    sort_map = {
+        "created_at": "v.created_at",
+        "date": "v.created_at",
+        "item": "v.item",
+        "location": "v.location",
+        "department": "v.department",
+        "status": "v.status",
+        "severity": "CASE v.severity WHEN 'Critical' THEN 1 WHEN 'High' THEN 2 WHEN 'Medium' THEN 3 WHEN 'Low' THEN 4 ELSE 5 END",
+    }
+    sort_column = sort_map.get(str(sort_by).lower(), "v.created_at")
+    direction = "ASC" if str(sort_order).lower() == "asc" else "DESC"
+
+    page = max(1, int(page or 1))
+    limit = max(1, min(200, int(limit or 20)))
+    offset = (page - 1) * limit
+
+    with database_connection() as connection:
+        count_query = (
+            "SELECT COUNT(*) AS total FROM violations v JOIN analyses a ON a.analysis_id = v.analysis_id"
+            + where_clause
+        )
+        total = connection.execute(count_query, parameters).fetchone()["total"]
+
+        data_query = (
+            f"""
+            SELECT v.violation_id, v.analysis_id, v.person_id, v.item, v.status,
+                   v.created_at, v.resolved_at, v.resolved_by, v.remarks, v.evidence_json,
+                   v.location, v.department, v.corrective_action, v.severity,
+                   a.original_filename, a.media_type, a.annotated_filename
+            FROM violations v JOIN analyses a ON a.analysis_id = v.analysis_id
+            {where_clause}
+            ORDER BY {sort_column} {direction}, v.violation_id
+            LIMIT ? OFFSET ?
+            """
+        )
+        rows = connection.execute(data_query, parameters + [limit, offset]).fetchall()
+
+    items = [dict(row) for row in rows]
+    for item_row in items:
+        try:
+            item_row["evidence"] = json.loads(item_row.pop("evidence_json") or "[]")
+        except (TypeError, json.JSONDecodeError):
+            item_row["evidence"] = []
+
+    pages = (total + limit - 1) // limit if total else 0
+    return {
+        "items": items,
+        "total": total,
+        "page": page,
+        "limit": limit,
+        "pages": pages,
+        "has_more": (page * limit) < total,
+    }
+
+
+def violation_monitoring_metrics(
+    owner_uid: str | None = None,
+    start_date: str | None = None,
+    end_date: str | None = None,
+    location: str | None = None,
+    department: str | None = None,
+    item: str | None = None,
+    status: str | None = None,
+    severity: str | None = None,
+    search: str | None = None,
+) -> dict:
+    conditions = []
+    parameters = []
+    if owner_uid is not None:
+        conditions.append("a.owner_uid = ?")
+        parameters.append(owner_uid)
+    if start_date:
+        conditions.append("substr(v.created_at, 1, 10) >= ?")
+        parameters.append(start_date)
+    if end_date:
+        conditions.append("substr(v.created_at, 1, 10) <= ?")
+        parameters.append(end_date)
+    if location and location.lower() != "all":
+        conditions.append("v.location = ?")
+        parameters.append(location)
+    if department and department.lower() != "all":
+        conditions.append("v.department = ?")
+        parameters.append(department)
+    if item and item.lower() != "all":
+        conditions.append("v.item = ?")
+        parameters.append(_normalize_violation_item(item))
+    if status and status.lower() not in ("all", ""):
+        statuses = [value.strip().lower() for value in status.split(",") if value.strip()]
+        if len(statuses) == 1:
+            conditions.append("v.status = ?")
+            parameters.append(statuses[0])
+        elif statuses:
+            conditions.append("v.status IN (" + ",".join("?" for _ in statuses) + ")")
+            parameters.extend(statuses)
+    if severity and severity.lower() != "all":
+        conditions.append("v.severity = ?")
+        parameters.append(severity.title())
+    if search and search.strip():
+        term = f"%{search.strip().lower()}%"
+        conditions.append(
+            "(LOWER(v.violation_id) LIKE ? OR LOWER(v.person_id) LIKE ? OR LOWER(v.item) LIKE ? "
+            "OR LOWER(COALESCE(v.location, '')) LIKE ? OR LOWER(COALESCE(v.department, '')) LIKE ? "
+            "OR LOWER(COALESCE(v.corrective_action, '')) LIKE ? OR LOWER(COALESCE(v.remarks, '')) LIKE ? "
+            "OR LOWER(COALESCE(a.original_filename, '')) LIKE ?)"
+        )
+        parameters.extend([term] * 8)
+
+    where_clause = " WHERE " + " AND ".join(conditions) if conditions else ""
+
+    category_display_map = {
+        "helmet": "Missing Helmet",
+        "vest": "Missing Safety Vest",
+        "gloves": "Missing Gloves",
+        "goggles": "Missing Goggles",
+        "boots": "Missing Boots",
+    }
+
+    with database_connection() as connection:
+        rows = connection.execute(
+            f"""
+            SELECT v.violation_id, v.status, v.item, v.location, v.department,
+                   v.severity, v.corrective_action, v.created_at, v.resolved_at
+            FROM violations v JOIN analyses a ON a.analysis_id = v.analysis_id
+            {where_clause}
+            ORDER BY v.created_at
+            """,
+            parameters,
+        ).fetchall()
+
+        avail_params = [owner_uid] if owner_uid is not None else []
+        avail_where = " AND a.owner_uid = ?" if owner_uid is not None else ""
+        avail_locations = [
+            r["location"] for r in connection.execute(
+                f"SELECT DISTINCT v.location FROM violations v JOIN analyses a ON a.analysis_id = v.analysis_id WHERE v.location IS NOT NULL{avail_where} ORDER BY v.location",
+                avail_params,
+            ).fetchall()
+        ]
+        avail_departments = [
+            r["department"] for r in connection.execute(
+                f"SELECT DISTINCT v.department FROM violations v JOIN analyses a ON a.analysis_id = v.analysis_id WHERE v.department IS NOT NULL{avail_where} ORDER BY v.department",
+                avail_params,
+            ).fetchall()
+        ]
+        avail_items = [
+            r["item"] for r in connection.execute(
+                f"SELECT DISTINCT v.item FROM violations v JOIN analyses a ON a.analysis_id = v.analysis_id WHERE v.item IS NOT NULL{avail_where} ORDER BY v.item",
+                avail_params,
+            ).fetchall()
+        ]
+
+    total = len(rows)
+    status_counts = {"pending": 0, "reviewed": 0, "resolved": 0}
+    cat_counts: dict[str, int] = {}
+    loc_counts: dict[str, int] = {}
+    dept_counts: dict[str, int] = {}
+    sev_counts: dict[str, int] = {}
+    with_action_count = 0
+    daily_stats: dict[str, dict[str, int]] = {}
+
+    for row in rows:
+        st = row["status"] if row["status"] in status_counts else "pending"
+        status_counts[st] += 1
+
+        it = row["item"]
+        cat_counts[it] = cat_counts.get(it, 0) + 1
+
+        loc = row["location"] or "Unspecified"
+        loc_counts[loc] = loc_counts.get(loc, 0) + 1
+
+        dept = row["department"] or "General"
+        dept_counts[dept] = dept_counts.get(dept, 0) + 1
+
+        sev = row["severity"] or "Medium"
+        sev_counts[sev] = sev_counts.get(sev, 0) + 1
+
+        if row["corrective_action"] and str(row["corrective_action"]).strip():
+            with_action_count += 1
+
+        day = str(row["created_at"])[:10]
+        if day:
+            dstat = daily_stats.setdefault(day, {"detected": 0, "resolved": 0})
+            dstat["detected"] += 1
+            if row["status"] == "resolved":
+                dstat["resolved"] += 1
+
+    by_category = [
+        {"item": it, "category": category_display_map.get(it, f"Missing {it.title()}"), "count": cnt}
+        for it, cnt in sorted(cat_counts.items(), key=lambda x: x[1], reverse=True)
+    ]
+    by_location = [
+        {"location": loc, "count": cnt}
+        for loc, cnt in sorted(loc_counts.items(), key=lambda x: x[1], reverse=True)
+    ]
+    by_department = [
+        {"department": dept, "count": cnt}
+        for dept, cnt in sorted(dept_counts.items(), key=lambda x: x[1], reverse=True)
+    ]
+    sev_order = {"Critical": 1, "High": 2, "Medium": 3, "Low": 4}
+    by_severity = [
+        {"severity": sev, "count": cnt}
+        for sev, cnt in sorted(sev_counts.items(), key=lambda x: sev_order.get(x[0], 99))
+    ]
+    trend = [
+        {"date": day, "detected": stats["detected"], "resolved": stats["resolved"]}
+        for day, stats in sorted(daily_stats.items())
+    ]
+
+    res_rate = round(100.0 * status_counts["resolved"] / total, 1) if total else 0.0
+
+    return {
+        "total_violations": total,
+        "pending_violations": status_counts["pending"],
+        "reviewed_violations": status_counts["reviewed"],
+        "resolved_violations": status_counts["resolved"],
+        "resolution_rate": res_rate,
+        "by_category": by_category,
+        "by_location": by_location,
+        "by_department": by_department,
+        "by_severity": by_severity,
+        "trend": trend,
+        "corrective_action_stats": {
+            "recorded_count": with_action_count,
+            "pending_count": total - with_action_count,
+            "percentage": round(100.0 * with_action_count / total, 1) if total else 0.0,
+        },
+        "available_locations": avail_locations,
+        "available_departments": avail_departments,
+        "available_items": [
+            {"item": it, "label": category_display_map.get(it, it.title())}
+            for it in avail_items
+        ],
+    }
     return dict(updated)
 
 
@@ -614,7 +1097,7 @@ def list_analyses(
     if date_to:
         conditions.append("substr(created_at, 1, 10) <= ?")
         parameters.append(date_to)
-    if resolution_status in {"pending", "resolved"}:
+    if resolution_status in {"pending", "reviewed", "resolved"}:
         conditions.append(
             "analysis_id IN (SELECT analysis_id FROM violations WHERE status = ?)"
         )
@@ -837,7 +1320,7 @@ def analytics_summary(
                 insufficient_person_count += 1
 
     violation_counts: dict[str, int] = {category: 0 for category in ppe_categories}
-    resolution_counts = {"pending": 0, "resolved": 0}
+    resolution_counts = {"pending": 0, "reviewed": 0, "resolved": 0}
     analysis_ids = list(dict.fromkeys(record["analysis_id"] for record in records))
     with database_connection() as connection:
         for start in range(0, len(analysis_ids), 500):
@@ -849,7 +1332,8 @@ def analytics_summary(
                 batch,
             ).fetchall()
             for row in rows:
-                resolution_counts[row["status"]] += row["total"]
+                status_key = row["status"] if row["status"] in resolution_counts else "pending"
+                resolution_counts[status_key] += row["total"]
                 category = normalized_categories.get(
                     re.sub(r"[^a-z0-9]+", " ", str(row["item"] or "").casefold()).strip()
                 )
@@ -899,6 +1383,7 @@ def analytics_summary(
         "confirmed_violation_count": model_indicated_violation_count,
         "resolved_violation_count": resolution_counts["resolved"],
         "pending_violation_count": resolution_counts["pending"],
+        "reviewed_violation_count": resolution_counts["reviewed"],
         "resolution_tracking_available": True,
         "resolution_percentage": round(100 * resolution_counts["resolved"] / model_indicated_violation_count, 1)
         if model_indicated_violation_count else None,

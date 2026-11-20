@@ -3,8 +3,6 @@ from __future__ import annotations
 import logging
 from threading import Lock
 
-import numpy as np
-
 logger = logging.getLogger(__name__)
 MODEL_NAME = "sentence-transformers/all-MiniLM-L6-v2"
 _model = None

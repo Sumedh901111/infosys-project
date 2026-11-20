@@ -1,6 +1,6 @@
 
 from pathlib import Path
-from datetime import date
+from datetime import date, datetime, timezone
 import os
 import mimetypes
 import json
@@ -16,8 +16,6 @@ from fastapi.responses import FileResponse, JSONResponse, RedirectResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 from starlette.concurrency import run_in_threadpool
-from backend.rag.generator import MODEL_NAME, generate_answer, generate_visual_policy_answer
-from backend.rag.workflow import build_safety_workflow
 
 from backend.database import (
     analytics_summary,
@@ -28,6 +26,7 @@ from backend.database import (
     get_analysis,
     get_document_record,
     get_repository,
+    get_violation_detail,
     get_violation_history,
     initialize_database,
     list_analyses,
@@ -35,20 +34,23 @@ from backend.database import (
     list_repositories,
     list_violations,
     ownership_schema_ready,
+    query_violations,
     register_media_upload,
     update_document_extraction_state,
     update_document_indexed,
     update_document_index_state,
     update_violation_status,
+    violation_monitoring_metrics,
+)
+from backend.services.violation_report_service import (
+    generate_violations_csv_report,
+    generate_violations_pdf_report,
+    generate_violations_xlsx_report,
 )
 from backend.config import DOCUMENT_UPLOAD_DIR, MEDIA_UPLOAD_DIR, PROJECT_DIR
 from backend.auth import get_current_user, is_auth_enabled
 from backend.documind.config import EXTRACTED_DIR, VECTOR_STORE_DIR, ensure_document_directories
 from backend.documind.document_upload import save_uploaded_document, validate_stored_document
-from backend.documind.embeddings import embed_query, get_model_name
-from backend.documind.extraction import extract_document_text, persist_extracted_document
-from backend.documind.indexing import extracted_json_path, index_extracted_document
-from backend.documind.semantic_search import keyword_search_documents
 from backend.documind.vector_store import (
     get_document_chunks,
     indexed_doc_ids,
@@ -66,19 +68,95 @@ from backend.documind.vector_store import (
 from backend.repositories import CATEGORY_DESCRIPTIONS, DOCUMENT_CATEGORIES, normalize_category
 from backend.services.detector import (
     ANNOTATED_DIR,
+    DetectorBusyError,
     DetectorError,
     detector_status,
     run_ppe_inference,
 )
 from backend.services.file_validation import save_validated_upload
-from backend.services.report_generator import generate_analysis_pdf
-from backend.services.summary_report_generator import generate_workplace_summary_pdf
 from backend.services.safety_rules import (
     SafetyRuleConfigurationError,
     evaluate_safety,
     load_rule_config,
 )
 from backend.services.visual_summary import build_visual_summary
+
+# Keep the web/API process small for constrained Render instances. These adapters
+# preserve the route-level functions (and test seams) while loading optional AI,
+# document, and PDF stacks only when the corresponding feature is requested.
+MODEL_NAME = "openai/gpt-oss-20b"
+
+
+def generate_answer(*args, **kwargs):
+    from backend.rag.generator import generate_answer as implementation
+
+    return implementation(*args, **kwargs)
+
+
+def generate_visual_policy_answer(*args, **kwargs):
+    from backend.rag.generator import generate_visual_policy_answer as implementation
+
+    return implementation(*args, **kwargs)
+
+
+def build_safety_workflow(*args, **kwargs):
+    from backend.rag.workflow import build_safety_workflow as implementation
+
+    return implementation(*args, **kwargs)
+
+
+def embed_query(*args, **kwargs):
+    from backend.documind.embeddings import embed_query as implementation
+
+    return implementation(*args, **kwargs)
+
+
+def get_model_name(*args, **kwargs):
+    from backend.documind.embeddings import get_model_name as implementation
+
+    return implementation(*args, **kwargs)
+
+
+def extract_document_text(*args, **kwargs):
+    from backend.documind.extraction import extract_document_text as implementation
+
+    return implementation(*args, **kwargs)
+
+
+def persist_extracted_document(*args, **kwargs):
+    from backend.documind.extraction import persist_extracted_document as implementation
+
+    return implementation(*args, **kwargs)
+
+
+def extracted_json_path(*args, **kwargs):
+    from backend.documind.indexing import extracted_json_path as implementation
+
+    return implementation(*args, **kwargs)
+
+
+def index_extracted_document(*args, **kwargs):
+    from backend.documind.indexing import index_extracted_document as implementation
+
+    return implementation(*args, **kwargs)
+
+
+def keyword_search_documents(*args, **kwargs):
+    from backend.documind.semantic_search import keyword_search_documents as implementation
+
+    return implementation(*args, **kwargs)
+
+
+def generate_analysis_pdf(*args, **kwargs):
+    from backend.services.report_generator import generate_analysis_pdf as implementation
+
+    return implementation(*args, **kwargs)
+
+
+def generate_workplace_summary_pdf(*args, **kwargs):
+    from backend.services.summary_report_generator import generate_workplace_summary_pdf as implementation
+
+    return implementation(*args, **kwargs)
 
 _production_mode = os.environ.get("VIGILANTAI_ENV", "development").strip().casefold() == "production"
 
@@ -196,8 +274,9 @@ class RollbackIndexRequest(BaseModel):
 
 
 class ViolationResolutionUpdate(BaseModel):
-    status: Literal["pending", "resolved"]
+    status: Literal["pending", "reviewed", "resolved"]
     remarks: str | None = Field(default=None, max_length=1000)
+    corrective_action: str | None = Field(default=None, max_length=1000)
 
 
 @app.middleware("http")
@@ -350,6 +429,8 @@ async def analyze_media(request: Request, file: UploadFile = File(...)):
             saved["path"],
             saved["media_type"],
         )
+    except DetectorBusyError as error:
+        raise HTTPException(status_code=503, detail=str(error), headers={"Retry-After": "5"}) from error
     except DetectorError as error:
         record = create_analysis(
             {
@@ -472,6 +553,8 @@ async def analyze_with_policy(
             saved["path"],
             saved["media_type"],
         )
+    except DetectorBusyError as error:
+        raise HTTPException(status_code=503, detail=str(error), headers={"Retry-After": "5"}) from error
     except DetectorError as error:
         create_analysis(
             {
@@ -824,7 +907,7 @@ def results(
 ):
     if status not in (None, "completed", "failed", "processing", "pending", "queued"):
         raise HTTPException(status_code=400, detail="Unsupported analysis status.")
-    if resolution_status not in (None, "pending", "resolved"):
+    if resolution_status not in (None, "pending", "reviewed", "resolved"):
         raise HTTPException(status_code=400, detail="Unsupported violation resolution status.")
     if violation_category not in (None, "helmet", "vest", "gloves", "goggles", "boots"):
         raise HTTPException(status_code=400, detail="Unsupported PPE violation category.")
@@ -853,10 +936,247 @@ def results(
 
 
 @app.get("/api/violations")
-def violations(request: Request, status: str | None = None):
-    if status not in (None, "pending", "resolved"):
-        raise HTTPException(status_code=400, detail="Unsupported violation resolution status.")
-    return {"items": list_violations(owner_uid=user_owner_scope(request.state.user), status=status)}
+def violations(
+    request: Request,
+    status: str | None = None,
+    item: str | None = None,
+    location: str | None = None,
+    department: str | None = None,
+    severity: str | None = None,
+    start_date: str | None = None,
+    end_date: str | None = None,
+    search: str | None = None,
+    sort_by: str = "created_at",
+    sort_order: str = "desc",
+    page: int = 1,
+    limit: int = 50,
+):
+    if status is not None and status.casefold() not in ("pending", "reviewed", "resolved", "all", ""):
+        parts = [s.strip().casefold() for s in status.split(",") if s.strip()]
+        if not parts or any(p not in ("pending", "reviewed", "resolved") for p in parts):
+            raise HTTPException(status_code=400, detail="Unsupported violation resolution status.")
+    if item and item.casefold() not in ("all", "helmet", "vest", "gloves", "goggles", "boots"):
+        raise HTTPException(status_code=400, detail="Unsupported PPE violation category.")
+
+    owner = user_owner_scope(request.state.user)
+    return query_violations(
+        owner_uid=owner,
+        status=status,
+        item=item,
+        location=location,
+        department=department,
+        severity=severity,
+        start_date=start_date,
+        end_date=end_date,
+        search=search,
+        sort_by=sort_by,
+        sort_order=sort_order,
+        page=page,
+        limit=limit,
+    )
+
+
+@app.get("/api/violations/metrics")
+def violations_metrics(
+    request: Request,
+    start_date: str | None = None,
+    end_date: str | None = None,
+    location: str | None = None,
+    department: str | None = None,
+    item: str | None = None,
+    status: str | None = None,
+    severity: str | None = None,
+    search: str | None = None,
+):
+    owner = user_owner_scope(request.state.user)
+    return violation_monitoring_metrics(
+        owner_uid=owner,
+        start_date=start_date,
+        end_date=end_date,
+        location=location,
+        department=department,
+        item=item,
+        status=status,
+        severity=severity,
+        search=search,
+    )
+
+
+@app.get("/api/violations/export/pdf")
+async def export_violations_pdf(
+    request: Request,
+    status: str | None = None,
+    item: str | None = None,
+    location: str | None = None,
+    department: str | None = None,
+    severity: str | None = None,
+    start_date: str | None = None,
+    end_date: str | None = None,
+    search: str | None = None,
+    sort_by: str = "created_at",
+    sort_order: str = "desc",
+):
+    owner = user_owner_scope(request.state.user)
+    res = query_violations(
+        owner_uid=owner,
+        status=status,
+        item=item,
+        location=location,
+        department=department,
+        severity=severity,
+        start_date=start_date,
+        end_date=end_date,
+        search=search,
+        sort_by=sort_by,
+        sort_order=sort_order,
+        page=1,
+        limit=2000,
+    )
+    metrics = violation_monitoring_metrics(
+        owner_uid=owner,
+        start_date=start_date,
+        end_date=end_date,
+        location=location,
+        department=department,
+        item=item,
+        status=status,
+        severity=severity,
+        search=search,
+    )
+    filters = {
+        "status": status,
+        "item": item,
+        "location": location,
+        "department": department,
+        "severity": severity,
+        "start_date": start_date,
+        "end_date": end_date,
+        "search": search,
+    }
+    pdf_bytes = await run_in_threadpool(generate_violations_pdf_report, res["items"], metrics, filters)
+    ts = datetime.now(timezone.utc).strftime("%Y%m%d_%H%M%S")
+    return Response(
+        content=pdf_bytes,
+        media_type="application/pdf",
+        headers={
+            "Content-Disposition": f'attachment; filename="VigilantAI_Violations_{ts}.pdf"',
+            "Cache-Control": "no-cache, no-store, must-revalidate",
+        },
+    )
+
+
+@app.get("/api/violations/export/excel")
+async def export_violations_excel(
+    request: Request,
+    status: str | None = None,
+    item: str | None = None,
+    location: str | None = None,
+    department: str | None = None,
+    severity: str | None = None,
+    start_date: str | None = None,
+    end_date: str | None = None,
+    search: str | None = None,
+    sort_by: str = "created_at",
+    sort_order: str = "desc",
+):
+    owner = user_owner_scope(request.state.user)
+    res = query_violations(
+        owner_uid=owner,
+        status=status,
+        item=item,
+        location=location,
+        department=department,
+        severity=severity,
+        start_date=start_date,
+        end_date=end_date,
+        search=search,
+        sort_by=sort_by,
+        sort_order=sort_order,
+        page=1,
+        limit=2000,
+    )
+    metrics = violation_monitoring_metrics(
+        owner_uid=owner,
+        start_date=start_date,
+        end_date=end_date,
+        location=location,
+        department=department,
+        item=item,
+        status=status,
+        severity=severity,
+        search=search,
+    )
+    filters = {
+        "status": status,
+        "item": item,
+        "location": location,
+        "department": department,
+        "severity": severity,
+        "start_date": start_date,
+        "end_date": end_date,
+        "search": search,
+    }
+    xlsx_bytes = await run_in_threadpool(generate_violations_xlsx_report, res["items"], metrics, filters)
+    ts = datetime.now(timezone.utc).strftime("%Y%m%d_%H%M%S")
+    return Response(
+        content=xlsx_bytes,
+        media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        headers={
+            "Content-Disposition": f'attachment; filename="VigilantAI_Violations_{ts}.xlsx"',
+            "Cache-Control": "no-cache, no-store, must-revalidate",
+        },
+    )
+
+
+@app.get("/api/violations/export/csv")
+async def export_violations_csv(
+    request: Request,
+    status: str | None = None,
+    item: str | None = None,
+    location: str | None = None,
+    department: str | None = None,
+    severity: str | None = None,
+    start_date: str | None = None,
+    end_date: str | None = None,
+    search: str | None = None,
+    sort_by: str = "created_at",
+    sort_order: str = "desc",
+):
+    owner = user_owner_scope(request.state.user)
+    res = query_violations(
+        owner_uid=owner,
+        status=status,
+        item=item,
+        location=location,
+        department=department,
+        severity=severity,
+        start_date=start_date,
+        end_date=end_date,
+        search=search,
+        sort_by=sort_by,
+        sort_order=sort_order,
+        page=1,
+        limit=5000,
+    )
+    csv_str = generate_violations_csv_report(res["items"])
+    ts = datetime.now(timezone.utc).strftime("%Y%m%d_%H%M%S")
+    return Response(
+        content=csv_str.encode("utf-8-sig"),
+        media_type="text/csv; charset=utf-8",
+        headers={
+            "Content-Disposition": f'attachment; filename="VigilantAI_Violations_{ts}.csv"',
+            "Cache-Control": "no-cache, no-store, must-revalidate",
+        },
+    )
+
+
+@app.get("/api/violations/{violation_id}")
+def single_violation_detail(violation_id: str, request: Request):
+    record = get_violation_detail(violation_id, owner_uid=user_owner_scope(request.state.user))
+    if record is None:
+        raise HTTPException(status_code=404, detail="Violation record not found.")
+    record["history"] = get_violation_history(violation_id, owner_uid=user_owner_scope(request.state.user)) or []
+    return record
 
 
 @app.get("/api/violations/{violation_id}/history")
@@ -878,6 +1198,7 @@ def set_violation_resolution_status(
         status=update.status,
         changed_by=request.state.user["uid"],
         remarks=update.remarks.strip() if update.remarks else None,
+        corrective_action=update.corrective_action.strip() if update.corrective_action else None,
         owner_uid=user_owner_scope(request.state.user),
     )
     if result is None:
@@ -1089,6 +1410,12 @@ def upload_page():
 @app.get("/workflow", include_in_schema=False)
 def workflow_page():
     return FileResponse(FRONTEND_DIR / "workflow.html")
+
+
+@app.get("/violations", include_in_schema=False)
+@app.get("/violations.html", include_in_schema=False)
+def violations_page():
+    return FileResponse(FRONTEND_DIR / "violations.html")
 
 
 @app.get("/results", include_in_schema=False)

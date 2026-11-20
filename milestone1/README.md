@@ -73,7 +73,7 @@ Relative storage paths resolve from the `milestone1` directory. `PPE_MODEL_PATH`
 
 ## Production configuration
 
-The repository-root `render.yaml` is the deployment definition. It selects `milestone1` as the service root, uses Python 3.12.16, sets `VIGILANTAI_ENV=production`, starts one Uvicorn worker, configures `/api/health/ready`, and mounts persistent storage at `/var/data/vigilantai`. The `requirements.txt` constraints keep NumPy below 2 and ChromaDB below 0.6 to avoid the known NumPy 2 incompatibility in ChromaDB 0.5.x and to avoid an unreviewed vector-store format upgrade. Keep the instance to one worker and one service instance while SQLite and local ChromaDB are used.
+The repository-root `render.yaml` is configured for Render Free, selects `milestone1` as the service root, uses Python 3.12.16, sets `VIGILANTAI_ENV=production`, starts one Uvicorn worker, and probes `/api/health/live`. Free instances have an ephemeral filesystem: SQLite, uploads, extracted files, annotations, ChromaDB, and the Hugging Face cache can be lost when the instance restarts or sleeps. Back up any data that must be retained and do not treat this configuration as durable production storage. The `requirements.txt` constraints keep NumPy below 2 and ChromaDB below 0.6 to avoid the known NumPy 2 incompatibility in ChromaDB 0.5.x and an unreviewed vector-store format upgrade. Keep the instance to one worker and one service instance while SQLite and local ChromaDB are used.
 
 Create the Render service from the repository's `render.yaml` Blueprint. Set every `sync: false` value in the Render Dashboard:
 
@@ -86,7 +86,7 @@ Firebase Console setup must enable the selected sign-in providers and add the de
 
 Render Secret Files mounted below `/etc/secrets/` use Render-managed file permissions; the app still checks that the configured file exists, is a readable regular file, and parses as a Firebase service-account credential. For local credential files outside that mount, restrict permissions to the owner (for example, `chmod 600 /path/to/firebase-service-account.json`) and keep the file outside the repository.
 
-Render's persistent disk must contain all runtime data paths in `render.yaml`: SQLite, media uploads, document uploads, extracted documents, annotated media, ChromaDB, and the Hugging Face model cache. The tracked PPE checkpoint is selected with `PPE_MODEL_PATH`; verify it is included in the Git deployment artifact and is readable at runtime. Render TLS terminates HTTPS; the frontend and API are same-origin, so the app does not enable permissive cross-origin API access.
+On Render Free, runtime storage paths are under `/tmp/vigilantai` and are ephemeral; the free service cannot attach a persistent disk. The tracked PPE checkpoint is selected with `PPE_MODEL_PATH`; verify it is included in the Git deployment artifact and is readable at runtime. Render TLS terminates HTTPS; the frontend and API are same-origin, so the app does not enable permissive cross-origin API access.
 
 After creating the Blueprint and setting its secrets, deploy from the Render Dashboard or push the configured branch:
 
@@ -104,7 +104,7 @@ curl --fail http://127.0.0.1:8000/api/health
 curl --fail http://127.0.0.1:8000/api/health/ready
 ```
 
-`/api/health/live` is a cheap process liveness check. The Render probe uses `/api/health/ready`, which verifies the database schema, Firebase Admin and browser config, PPE checkpoint, vector store, and Groq configuration without returning secret values. `/api/health` retains the existing diagnostic response, including detector status. Interactive docs (`/docs`, `/redoc`, and `/openapi.json`) are disabled in production mode. Before moving existing data to a new host or changing dependency versions, stop writes and take consistent backups of SQLite, `vector_store/`, uploads, extracted files, and results; restore those files to their matching mounted paths before starting the service.
+`/api/health/live` is the Render liveness probe and does not initialize YOLO or document retrieval. `/api/health/ready` reports configured dependency state without initializing YOLO or ChromaDB, so it can report `not_ready` until those lazy components are first used. `/api/health` retains the existing diagnostic response, including detector status. Interactive docs (`/docs`, `/redoc`, and `/openapi.json`) are disabled in production mode. Before moving existing data to a new host or changing dependency versions, stop writes and take consistent backups of SQLite, `vector_store/`, uploads, extracted files, and results; restore those files to their matching mounted paths before starting the service.
 
 The application serves the frontend and API from one origin. If frontend hosting is later separated, add a reviewed allowlist for that exact origin before enabling CORS; do not use wildcard origins with authenticated requests.
 

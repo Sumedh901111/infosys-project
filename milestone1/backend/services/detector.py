@@ -5,6 +5,7 @@ import re
 import resource
 import sys
 import threading
+import time
 from pathlib import Path
 from uuid import uuid4
 
@@ -53,11 +54,16 @@ _selected_class_ids = ()
 _last_load_error = None
 _model_loading = False
 _load_lock = threading.Lock()
-_inference_lock = threading.Lock()
+_inference_lock = threading.RLock()
+MAX_VIDEO_SAMPLES = max(1, int(os.getenv("VIGILANTAI_MAX_VIDEO_SAMPLES", "180")))
 
 
 class DetectorError(Exception):
     """A user-safe model loading or inference error."""
+
+
+class DetectorBusyError(DetectorError):
+    """An inference is already using the single memory-limited model slot."""
 
 
 def _normalize_name(value: str) -> str:
@@ -354,9 +360,40 @@ def get_detection_capabilities() -> dict:
 
 
 def run_ppe_inference(media_path: Path, media_type: str) -> dict:
+    started = time.perf_counter()
+    if not _inference_lock.acquire(blocking=False):
+        logger.info(
+            "PPE request rejected media_type=%s duration_seconds=%.3f reason=busy",
+            media_type, time.perf_counter() - started,
+        )
+        raise DetectorBusyError("PPE analysis is busy. Please retry this upload shortly.")
+    try:
+        return _run_ppe_inference_locked(media_path, media_type)
+    finally:
+        logger.info(
+            "PPE request complete media_type=%s duration_seconds=%.3f",
+            media_type, time.perf_counter() - started,
+        )
+        _inference_lock.release()
+
+
+def _run_ppe_inference_locked(media_path: Path, media_type: str) -> dict:
     if media_type not in {"image", "video"}:
         raise DetectorError("Unsupported media type for PPE inference.")
 
+    dimensions = None
+    if media_type == "image":
+        try:
+            from PIL import Image
+
+            with Image.open(media_path) as image:
+                dimensions = image.size
+        except Exception:
+            dimensions = None
+    logger.info(
+        "PPE request started media_type=%s dimensions=%s",
+        media_type, dimensions or "unknown",
+    )
     model = _load_model()
 
     # OpenCV is only needed once an upload is actually being analyzed. Keeping it
@@ -372,14 +409,22 @@ def run_ppe_inference(media_path: Path, media_type: str) -> dict:
                 try:
                     if capture.isOpened():
                         total_frames = max(0, int(capture.get(cv2.CAP_PROP_FRAME_COUNT)))
+                        dimensions = (
+                            int(capture.get(cv2.CAP_PROP_FRAME_WIDTH)),
+                            int(capture.get(cv2.CAP_PROP_FRAME_HEIGHT)),
+                        )
                 finally:
                     capture.release()
+                logger.info("PPE video dimensions=%s frame_interval=%d", dimensions or "unknown", frame_interval)
+            imgsz = max(320, min(640, int(os.getenv("VIGILANTAI_INFERENCE_IMGSZ", "416"))))
             predict_options = {
                 "source": str(media_path),
                 "conf": conf_threshold,
                 "classes": list(_selected_class_ids),
                 "stream": media_type == "video",
                 "verbose": False,
+                "imgsz": imgsz,
+                "device": "cpu",
             }
             if media_type == "video":
                 # Pass the stride into the decoder so skipped frames avoid model
@@ -390,9 +435,16 @@ def run_ppe_inference(media_path: Path, media_type: str) -> dict:
             detections = []
             raw_model_detections = []
             annotation_result = None
-            annotated_frames = []
             frames_processed = 0
+            video_writer = None
+            video_output_path = None
+            annotated_filename = None
             for sample_index, result in enumerate(results):
+                if media_type == "video" and sample_index >= MAX_VIDEO_SAMPLES:
+                    raise DetectorError(
+                        f"Video exceeds the {MAX_VIDEO_SAMPLES}-sample analysis limit. "
+                        "Use a shorter clip or increase VIDEO_FRAME_INTERVAL."
+                    )
                 frame_index = sample_index
                 if media_type == "video":
                     frame_index = sample_index * frame_interval
@@ -428,11 +480,41 @@ def run_ppe_inference(media_path: Path, media_type: str) -> dict:
                         detection["frame_index"] = frame_index
                     detections.append(detection)
                 if media_type == "video":
-                    # Save exactly one frame for each sampled input frame, even
-                    # when it contains zero detections.
-                    annotated_frames.append(result.plot())
+                    # Render and persist one sampled frame at a time. Retaining a
+                    # whole video's plotted frames can consume hundreds of MB.
+                    frame_img = result.plot()
+                    if video_writer is None:
+                        ANNOTATED_DIR.mkdir(parents=True, exist_ok=True)
+                        cap = cv2.VideoCapture(str(media_path))
+                        fps = cap.get(cv2.CAP_PROP_FPS)
+                        cap.release()
+                        if not fps or fps != fps or fps <= 0:
+                            fps = 20.0
+                        video_output_fps = max(1.0, fps / frame_interval)
+                        height, width = frame_img.shape[:2]
+                        for codec, suffix in (("avc1", ".mp4"), ("mp4v", ".mp4"), ("XVID", ".avi")):
+                            candidate_name = f"{uuid4().hex}{suffix}"
+                            candidate_path = ANNOTATED_DIR / candidate_name
+                            writer = cv2.VideoWriter(
+                                str(candidate_path), cv2.VideoWriter_fourcc(*codec),
+                                video_output_fps, (width, height),
+                            )
+                            if writer.isOpened():
+                                video_writer = writer
+                                video_output_path = candidate_path
+                                annotated_filename = candidate_name
+                                break
+                            writer.release()
+                            candidate_path.unlink(missing_ok=True)
+                    if video_writer is not None:
+                        video_writer.write(frame_img)
+                    del frame_img
             _log_process_memory("after_detection_parsing")
     except Exception as error:
+        if "video_writer" in locals() and video_writer is not None:
+            video_writer.release()
+        if "video_output_path" in locals() and video_output_path is not None:
+            video_output_path.unlink(missing_ok=True)
         _release_predictor_request_state(model)
         import gc
         gc.collect()
@@ -470,7 +552,6 @@ def run_ppe_inference(media_path: Path, media_type: str) -> dict:
         max(0, len(final_detection_summary) - 200),
     )
 
-    annotated_filename = None
     try:
         _log_process_memory("before_annotation")
         ANNOTATED_DIR.mkdir(parents=True, exist_ok=True)
@@ -481,43 +562,18 @@ def run_ppe_inference(media_path: Path, media_type: str) -> dict:
             if not cv2.imwrite(str(annotated_path), annotation_result.plot()):
                 annotated_path.unlink(missing_ok=True)
                 annotated_filename = None
-        elif media_type == "video" and annotated_frames:
-            # Annotated video output from collected frames
-            annotated_filename = f"{uuid4().hex}.mp4"
-            out_path = ANNOTATED_DIR / annotated_filename
-            cap = cv2.VideoCapture(str(media_path))
-            fps = cap.get(cv2.CAP_PROP_FPS)
-            if not fps or fps != fps or fps <= 0:
-                fps = 20.0
-            cap.release()
-            output_fps = max(1.0, fps / max(1, frame_interval))
-            writer = None
-            for frame_img in annotated_frames:
-                if writer is None:
-                    height, width = frame_img.shape[:2]
-                    # Try H.264 (avc1) first – widely supported in browsers
-                    fourcc = cv2.VideoWriter_fourcc(*"avc1")
-                    writer = cv2.VideoWriter(str(out_path), fourcc, output_fps, (width, height))
-                    if not writer.isOpened():
-                        # Fallback to mp4v (MPEG-4 Visual)
-                        fourcc = cv2.VideoWriter_fourcc(*"mp4v")
-                        writer = cv2.VideoWriter(str(out_path), fourcc, output_fps, (width, height))
-                        if not writer.isOpened():
-                            # Final fallback to XVID AVI
-                            fourcc = cv2.VideoWriter_fourcc(*"XVID")
-                            annotated_filename = f"{uuid4().hex}.avi"
-                            out_path = ANNOTATED_DIR / annotated_filename
-                            writer = cv2.VideoWriter(str(out_path), fourcc, output_fps, (width, height))
-                writer.write(frame_img)
-            if writer is not None:
-                writer.release()
-            # Verify that the video file was created
-            if not out_path.is_file():
+        elif media_type == "video" and video_output_path is not None:
+            if video_writer is not None:
+                video_writer.release()
+                video_writer = None
+            if not video_output_path.is_file():
                 logger.warning("Annotated video file was not created.")
                 annotated_filename = None
         # If no annotated output could be created, keep filename as None
         _log_process_memory("after_annotation")
     except Exception:
+        if "video_writer" in locals() and video_writer is not None:
+            video_writer.release()
         logger.exception("Could not generate annotated output")
         if annotated_filename:
             (ANNOTATED_DIR / annotated_filename).unlink(missing_ok=True)
@@ -526,7 +582,7 @@ def run_ppe_inference(media_path: Path, media_type: str) -> dict:
     # Ultralytics results retain CPU tensors and plotted frames. Drop those
     # request-local references once the durable detection summary is built.
     _release_predictor_request_state(model)
-    del results, annotated_frames, annotation_result
+    del results, annotation_result
     try:
         del result, boxes, box, frame_img
     except UnboundLocalError:
