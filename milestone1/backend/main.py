@@ -76,6 +76,7 @@ from backend.services.detector import (
     run_ppe_inference,
 )
 from backend.services.file_validation import save_validated_upload
+from backend.services.workplace_zone import normalize_workplace_zone
 from backend.services.safety_rules import (
     SafetyRuleConfigurationError,
     evaluate_safety,
@@ -99,6 +100,13 @@ def generate_visual_policy_answer(*args, **kwargs):
     from backend.rag.generator import generate_visual_policy_answer as implementation
 
     return implementation(*args, **kwargs)
+
+
+def _clean_workplace_zone(value: str | None) -> str | None:
+    try:
+        return normalize_workplace_zone(value)
+    except ValueError as error:
+        raise HTTPException(status_code=400, detail=str(error)) from error
 
 
 def build_safety_workflow(*args, **kwargs):
@@ -417,9 +425,10 @@ def auth_verify(request: Request):
 
 @app.post("/upload")
 @app.post("/api/upload")
-async def upload_file(request: Request, file: UploadFile = File(...)):
+async def upload_file(request: Request, file: UploadFile = File(...), zone: str | None = Form(None)):
+    clean_zone = _clean_workplace_zone(zone)
     saved = await save_validated_upload(file)
-    register_media_upload(saved["filename"], request.state.user["uid"])
+    register_media_upload(saved["filename"], request.state.user["uid"], clean_zone)
     return {
         "message": "File uploaded and validated. No AI analysis was performed.",
         "filename": saved["filename"],
@@ -429,10 +438,11 @@ async def upload_file(request: Request, file: UploadFile = File(...)):
 
 
 @app.post("/api/analyze")
-async def analyze_media(request: Request, file: UploadFile = File(...)):
+async def analyze_media(request: Request, file: UploadFile = File(...), zone: str | None = Form(None)):
+    clean_zone = _clean_workplace_zone(zone)
     saved = await save_validated_upload(file)
     user = request.state.user
-    register_media_upload(saved["filename"], user["uid"])
+    register_media_upload(saved["filename"], user["uid"], clean_zone)
     analysis_id = uuid4().hex
     try:
         inference = await run_in_threadpool(
@@ -453,6 +463,7 @@ async def analyze_media(request: Request, file: UploadFile = File(...)):
                 "status": "failed",
                 "error": str(error),
                 "owner_uid": user["uid"],
+                "zone": clean_zone,
             }
         )
         return {
@@ -498,6 +509,7 @@ async def analyze_media(request: Request, file: UploadFile = File(...)):
             "annotated_filename": annotated_filename,
             "safety_assessment": safety_assessment,
             "owner_uid": user["uid"],
+            "zone": clean_zone,
         }
     )
     return {
@@ -532,7 +544,7 @@ async def analyze_with_policy(
     if top_k < 1 or top_k > 10:
         raise HTTPException(status_code=400, detail="top_k must be between 1 and 10.")
 
-    clean_zone = zone.strip() if zone and zone.strip() else None
+    clean_zone = _clean_workplace_zone(zone)
     clean_repo_id = repository_id.strip() if repository_id and repository_id.strip() else None
     clean_category = None
     if category and category.strip():
@@ -555,7 +567,7 @@ async def analyze_with_policy(
         )
 
     user = request.state.user
-    register_media_upload(saved["filename"], user["uid"])
+    register_media_upload(saved["filename"], user["uid"], clean_zone)
     analysis_id = uuid4().hex
 
     try:
@@ -577,6 +589,7 @@ async def analyze_with_policy(
                 "status": "failed",
                 "error": str(error),
                 "owner_uid": user["uid"],
+                "zone": clean_zone,
             }
         )
         raise HTTPException(
@@ -621,6 +634,7 @@ async def analyze_with_policy(
             "annotated_filename": annotated_filename,
             "safety_assessment": safety_assessment,
             "owner_uid": user["uid"],
+            "zone": clean_zone,
         }
     )
 
@@ -973,8 +987,7 @@ def violations(
     request: Request,
     status: str | None = None,
     item: str | None = None,
-    location: str | None = None,
-    department: str | None = None,
+    zone: str | None = None,
     severity: str | None = None,
     start_date: str | None = None,
     end_date: str | None = None,
@@ -984,6 +997,7 @@ def violations(
     page: int = 1,
     limit: int = 50,
 ):
+    zone = _clean_workplace_zone(zone)
     if status is not None and status.casefold() not in ("pending", "reviewed", "resolved", "all", ""):
         parts = [s.strip().casefold() for s in status.split(",") if s.strip()]
         if not parts or any(p not in ("pending", "reviewed", "resolved") for p in parts):
@@ -996,8 +1010,7 @@ def violations(
         owner_uid=owner,
         status=status,
         item=item,
-        location=location,
-        department=department,
+        zone=zone,
         severity=severity,
         start_date=start_date,
         end_date=end_date,
@@ -1014,20 +1027,19 @@ def violations_metrics(
     request: Request,
     start_date: str | None = None,
     end_date: str | None = None,
-    location: str | None = None,
-    department: str | None = None,
+    zone: str | None = None,
     item: str | None = None,
     status: str | None = None,
     severity: str | None = None,
     search: str | None = None,
 ):
+    zone = _clean_workplace_zone(zone)
     owner = user_owner_scope(request.state.user)
     return violation_monitoring_metrics(
         owner_uid=owner,
         start_date=start_date,
         end_date=end_date,
-        location=location,
-        department=department,
+        zone=zone,
         item=item,
         status=status,
         severity=severity,
@@ -1040,8 +1052,7 @@ async def export_violations_pdf(
     request: Request,
     status: str | None = None,
     item: str | None = None,
-    location: str | None = None,
-    department: str | None = None,
+    zone: str | None = None,
     severity: str | None = None,
     start_date: str | None = None,
     end_date: str | None = None,
@@ -1049,13 +1060,13 @@ async def export_violations_pdf(
     sort_by: str = "created_at",
     sort_order: str = "desc",
 ):
+    zone = _clean_workplace_zone(zone)
     owner = user_owner_scope(request.state.user)
     res = query_violations(
         owner_uid=owner,
         status=status,
         item=item,
-        location=location,
-        department=department,
+        zone=zone,
         severity=severity,
         start_date=start_date,
         end_date=end_date,
@@ -1069,8 +1080,7 @@ async def export_violations_pdf(
         owner_uid=owner,
         start_date=start_date,
         end_date=end_date,
-        location=location,
-        department=department,
+        zone=zone,
         item=item,
         status=status,
         severity=severity,
@@ -1079,8 +1089,7 @@ async def export_violations_pdf(
     filters = {
         "status": status,
         "item": item,
-        "location": location,
-        "department": department,
+        "zone": zone,
         "severity": severity,
         "start_date": start_date,
         "end_date": end_date,
@@ -1103,8 +1112,7 @@ async def export_violations_excel(
     request: Request,
     status: str | None = None,
     item: str | None = None,
-    location: str | None = None,
-    department: str | None = None,
+    zone: str | None = None,
     severity: str | None = None,
     start_date: str | None = None,
     end_date: str | None = None,
@@ -1112,13 +1120,13 @@ async def export_violations_excel(
     sort_by: str = "created_at",
     sort_order: str = "desc",
 ):
+    zone = _clean_workplace_zone(zone)
     owner = user_owner_scope(request.state.user)
     res = query_violations(
         owner_uid=owner,
         status=status,
         item=item,
-        location=location,
-        department=department,
+        zone=zone,
         severity=severity,
         start_date=start_date,
         end_date=end_date,
@@ -1132,8 +1140,7 @@ async def export_violations_excel(
         owner_uid=owner,
         start_date=start_date,
         end_date=end_date,
-        location=location,
-        department=department,
+        zone=zone,
         item=item,
         status=status,
         severity=severity,
@@ -1142,8 +1149,7 @@ async def export_violations_excel(
     filters = {
         "status": status,
         "item": item,
-        "location": location,
-        "department": department,
+        "zone": zone,
         "severity": severity,
         "start_date": start_date,
         "end_date": end_date,
@@ -1166,8 +1172,7 @@ async def export_violations_csv(
     request: Request,
     status: str | None = None,
     item: str | None = None,
-    location: str | None = None,
-    department: str | None = None,
+    zone: str | None = None,
     severity: str | None = None,
     start_date: str | None = None,
     end_date: str | None = None,
@@ -1175,13 +1180,13 @@ async def export_violations_csv(
     sort_by: str = "created_at",
     sort_order: str = "desc",
 ):
+    zone = _clean_workplace_zone(zone)
     owner = user_owner_scope(request.state.user)
     res = query_violations(
         owner_uid=owner,
         status=status,
         item=item,
-        location=location,
-        department=department,
+        zone=zone,
         severity=severity,
         start_date=start_date,
         end_date=end_date,
@@ -2231,6 +2236,7 @@ async def safety_assistant(
         raise HTTPException(status_code=400, detail="Question cannot be empty.")
     if top_k < 1 or top_k > 10:
         raise HTTPException(status_code=400, detail="top_k must be between 1 and 10.")
+    clean_zone = _clean_workplace_zone(zone)
     clean_category = None
     if category and category.strip():
         try:
@@ -2265,7 +2271,7 @@ async def safety_assistant(
         "owner_uid": user_owner_scope(request.state.user),
         "repository_id": repository_id.strip() if repository_id and repository_id.strip() else None,
         "category": clean_category,
-        "zone": zone.strip() if zone and zone.strip() else None,
+        "zone": clean_zone,
         "top_k": top_k,
     }
     workflow_succeeded = False
@@ -2273,7 +2279,7 @@ async def safety_assistant(
         result = await run_in_threadpool(graph.invoke, state)
         record = None
         if saved:
-            register_media_upload(saved["filename"], request.state.user["uid"])
+            register_media_upload(saved["filename"], request.state.user["uid"], clean_zone)
             record = create_analysis({
                 "analysis_id": analysis_id,
                 "original_filename": saved["original_filename"],
@@ -2285,6 +2291,7 @@ async def safety_assistant(
                 "annotated_filename": result.get("annotated_filename"),
                 "safety_assessment": result.get("safety_assessment"),
                 "owner_uid": request.state.user["uid"],
+                "zone": clean_zone,
             })
         workflow_succeeded = True
     except Exception as error:

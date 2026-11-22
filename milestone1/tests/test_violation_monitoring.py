@@ -1,6 +1,8 @@
 from datetime import datetime, timezone
 from pathlib import Path
 from types import SimpleNamespace
+from zipfile import ZipFile
+from io import BytesIO
 import pytest
 
 from fastapi import HTTPException
@@ -14,7 +16,7 @@ from backend.services.violation_report_service import (
 )
 
 
-def _sample_analysis(analysis_id, owner_uid, violations, location=None, department=None):
+def _sample_analysis(analysis_id, owner_uid, violations, zone=None):
     # These are explicit synthetic PPE findings for database/API tests. Keep
     # the class signal present so tests exercise the same confirmation contract.
     class_for_item = {"helmet": "no_helmet", "vest": "no_vest", "gloves": "no_gloves", "boots": "no_boots", "goggles": "no_goggles"}
@@ -34,8 +36,7 @@ def _sample_analysis(analysis_id, owner_uid, violations, location=None, departme
             "violation_details": violations,
         },
         "owner_uid": owner_uid,
-        "location": location,
-        "department": department,
+        "zone": zone,
     }
 
 
@@ -60,12 +61,9 @@ def test_violation_monitoring_database_schema_and_reviewed_status(test_db):
                     "item": "helmet",
                     "class_name": "no_helmet",
                     "confidence": 0.95,
-                    "location": "Zone A - Framing",
-                    "department": "Site Construction",
                 }
             ],
-            location="Zone A - Framing",
-            department="Site Construction",
+            zone="Fabrication Zone",
         )
     )
 
@@ -74,8 +72,7 @@ def test_violation_monitoring_database_schema_and_reviewed_status(test_db):
     v = records[0]
     assert v["status"] == "pending"
     assert v["item"] == "helmet"
-    assert v["location"] == "Zone A - Framing"
-    assert v["department"] == "Site Construction"
+    assert v["zone"] == "Fabrication Zone"
     assert v["severity"] == "Critical"
 
     # Update to 'reviewed'
@@ -120,9 +117,10 @@ def test_query_violations_filters_sorting_and_pagination(test_db):
             "ana-alpha",
             "owner-1",
             [
-                {"person_id": "person-1", "item": "helmet", "confidence": 0.9, "location": "Zone A - Framing", "department": "Civil Engineering"},
-                {"person_id": "person-2", "item": "vest", "confidence": 0.88, "location": "Zone B - Scaffolding", "department": "Logistics & Staging"},
+                {"person_id": "person-1", "item": "helmet", "confidence": 0.9},
+                {"person_id": "person-2", "item": "vest", "confidence": 0.88},
             ],
+            zone="Fabrication Zone",
         )
     )
     database.create_analysis(
@@ -130,8 +128,9 @@ def test_query_violations_filters_sorting_and_pagination(test_db):
             "ana-beta",
             "owner-1",
             [
-                {"person_id": "person-3", "item": "boots", "confidence": 0.85, "location": "Loading Dock 4", "department": "Fabrication"},
+                {"person_id": "person-3", "item": "boots", "confidence": 0.85},
             ],
+            zone="Assembly Zone",
         )
     )
 
@@ -146,10 +145,10 @@ def test_query_violations_filters_sorting_and_pagination(test_db):
     assert res_vest["total"] == 1
     assert res_vest["items"][0]["item"] == "vest"
 
-    # Filter by location
-    res_loc = database.query_violations(owner_uid="owner-1", location="Loading Dock 4")
-    assert res_loc["total"] == 1
-    assert res_loc["items"][0]["person_id"] == "person-3"
+    # Filter by the user supplied workplace zone
+    res_zone = database.query_violations(owner_uid="owner-1", zone="Assembly Zone")
+    assert res_zone["total"] == 1
+    assert res_zone["items"][0]["person_id"] == "person-3"
 
     # Search keyword
     res_search = database.query_violations(owner_uid="owner-1", search="person-2")
@@ -164,16 +163,39 @@ def test_query_violations_filters_sorting_and_pagination(test_db):
     assert res_page["pages"] == 3
 
 
+def test_workplace_zone_normalization_and_upload_isolation(test_db):
+    from backend.services.workplace_zone import normalize_workplace_zone
+
+    assert normalize_workplace_zone("  Fabrication   Zone  ") == "Fabrication Zone"
+    assert normalize_workplace_zone("  ") is None
+    with pytest.raises(ValueError):
+        normalize_workplace_zone("x" * 121)
+
+    database.create_analysis(_sample_analysis("zone-one", "owner-zones", [
+        {"person_id": "worker-1", "item": "helmet"},
+        {"person_id": "worker-2", "item": "gloves"},
+    ], zone="Fabrication Zone"))
+    database.create_analysis(_sample_analysis("zone-two", "owner-zones", [
+        {"person_id": "worker-1", "item": "vest"},
+    ], zone=None))
+
+    rows = database.list_violations(owner_uid="owner-zones")
+    assert {row["zone"] for row in rows} == {"Fabrication Zone", None}
+    assert len([row for row in rows if row["zone"] == "Fabrication Zone"]) == 2
+    assert len(database.query_violations(owner_uid="owner-zones", zone="Not provided")["items"]) == 1
+
+
 def test_violation_monitoring_metrics_computations(test_db):
     database.create_analysis(
         _sample_analysis(
             "m-1",
             "user-metrics",
             [
-                {"person_id": "p-1", "item": "helmet", "confidence": 0.9, "location": "Zone A - Framing", "department": "Civil Engineering"},
-                {"person_id": "p-2", "item": "vest", "confidence": 0.9, "location": "Zone A - Framing", "department": "Civil Engineering"},
-                {"person_id": "p-3", "item": "gloves", "confidence": 0.9, "location": "Zone B - Scaffolding", "department": "Site Construction"},
+                {"person_id": "p-1", "item": "helmet", "confidence": 0.9},
+                {"person_id": "p-2", "item": "vest", "confidence": 0.9},
+                {"person_id": "p-3", "item": "gloves", "confidence": 0.9},
             ],
+            zone="Zone A - Framing",
         )
     )
 
@@ -197,8 +219,8 @@ def test_violation_monitoring_metrics_computations(test_db):
     assert {row["item"]: row["count"] for row in metrics["by_category"]} == {
         "helmet": 1, "vest": 1, "gloves": 1, "boots": 0, "goggles": 0
     }
-    assert len(metrics["by_location"]) == 2
-    assert "Zone A - Framing" in [l["location"] for l in metrics["by_location"]]
+    assert len(metrics["by_zone"]) == 1
+    assert metrics["by_zone"][0] == {"zone": "Zone A - Framing", "count": 3}
 
     resolved_metrics = database.violation_monitoring_metrics(
         owner_uid="user-metrics", status="resolved"
@@ -223,8 +245,7 @@ def test_violation_report_service_pdf_xlsx_csv(test_db):
             "created_at": "2026-11-20T12:00:00Z",
             "item": "helmet",
             "person_id": "worker-42",
-            "location": "Zone A - Framing",
-            "department": "Civil Engineering",
+            "zone": "Fabrication Zone",
             "severity": "Critical",
             "status": "resolved",
             "corrective_action": "Hardhat issued",
@@ -241,7 +262,7 @@ def test_violation_report_service_pdf_xlsx_csv(test_db):
         "resolved_violations": 1,
         "resolution_rate": 100.0,
         "by_category": [{"category": "Missing Helmet", "count": 1}],
-        "by_location": [{"location": "Zone A - Framing", "count": 1}],
+        "by_zone": [{"zone": "Fabrication Zone", "count": 1}],
     }
 
     # PDF
@@ -259,6 +280,10 @@ def test_violation_report_service_pdf_xlsx_csv(test_db):
     assert "Violation ID" in csv_str
     assert "v-100" in csv_str
     assert "Missing Helmet" in csv_str
+    assert "Workplace Zone" in csv_str
+    assert "Fabrication Zone" in csv_str
+    with ZipFile(BytesIO(xlsx_bytes)) as workbook:
+        assert any(b"Fabrication Zone" in workbook.read(name) for name in workbook.namelist() if name.endswith(".xml"))
 
 
 def test_violation_api_routes(test_db, monkeypatch):
@@ -280,8 +305,9 @@ def test_violation_api_routes(test_db, monkeypatch):
             "api-media",
             "user-test",
             [
-                {"person_id": "p-api-1", "item": "helmet", "confidence": 0.94, "location": "Zone A - Framing", "department": "Civil Engineering"},
+                {"person_id": "p-api-1", "item": "helmet", "confidence": 0.94},
             ],
+            zone="Welding Zone",
         )
     )
 
@@ -298,6 +324,14 @@ def test_violation_api_routes(test_db, monkeypatch):
         assert data["total"] == 1
         assert len(data["items"]) == 1
         v_id = data["items"][0]["violation_id"]
+        assert data["items"][0]["zone"] == "Welding Zone"
+        filtered_zone = client.get("/api/violations?zone=Welding%20Zone", headers=headers)
+        assert filtered_zone.status_code == 200 and filtered_zone.json()["total"] == 1
+        reports = client.get("/api/results?limit=10", headers=headers)
+        assert reports.status_code == 200
+        assert reports.json()["items"][0]["zone"] == "Welding Zone"
+        invalid_zone = client.get("/api/violations?zone=" + ("x" * 121), headers=headers)
+        assert invalid_zone.status_code == 400
 
         # Detail endpoint
         resp_detail = client.get(f"/api/violations/{v_id}", headers=headers)
@@ -369,7 +403,12 @@ def test_violations_html_and_app_navigation():
     assert 'id="metricResolvedViolations"' in violations_html
     assert 'id="metricResolutionRate"' in violations_html
     assert 'id="categoryChart"' in violations_html
-    assert 'id="locationChart"' in violations_html
+    assert 'id="zoneChart"' in violations_html
+    assert 'id="violationFilterZone"' in violations_html
+    assert "by_zone" in app_js
+    assert 'params.set("zone", zoneFilter.value)' in app_js
+    assert "Location" not in violations_html
+    assert "Department" not in violations_html
     assert 'id="trendChart"' in violations_html
     assert 'id="statusChart"' in violations_html
     assert 'id="violationReviewModal"' in violations_html

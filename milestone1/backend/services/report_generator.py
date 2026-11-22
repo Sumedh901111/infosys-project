@@ -4,6 +4,7 @@ import logging
 from pathlib import Path
 import resource
 import sys
+from xml.sax.saxutils import escape
 
 from PIL import Image as PILImage
 
@@ -575,6 +576,12 @@ def generate_analysis_pdf(record: dict, detector_info: dict | None = None) -> by
             Paragraph(_format_datetime(created_at), table_cell_style),
             Paragraph("<b>Processing Status:</b>", table_cell_bold),
             Paragraph(status.upper(), table_cell_style),
+        ],
+        [
+            Paragraph("<b>Workplace Zone:</b>", table_cell_bold),
+            Paragraph(escape(str(record.get("zone") or "Not provided")), table_cell_style),
+            Paragraph("<b>Analysis ID:</b>", table_cell_bold),
+            Paragraph(str(record.get("analysis_id") or ""), table_cell_style),
         ],
         [
             Paragraph("<b>Detection Model:</b>", table_cell_bold),

@@ -108,7 +108,7 @@ def test_image_question_persists_analysis_for_protected_annotation(api, monkeypa
     registered = []
     records = []
     monkeypatch.setattr(api, "save_validated_upload", fake_save)
-    monkeypatch.setattr(api, "register_media_upload", lambda name, uid: registered.append((name, uid)))
+    monkeypatch.setattr(api, "register_media_upload", lambda name, uid, zone=None: registered.append((name, uid, zone)))
 
     def create_record(record):
         records.append(record)
@@ -119,6 +119,7 @@ def test_image_question_persists_analysis_for_protected_annotation(api, monkeypa
     class Graph:
         def invoke(self, state):
             assert state["image_path"] == str(image_path)
+            assert state["zone"] == "Welding Zone"
             assert "query_intent" not in state  # intent is assigned by the graph node
             return {
                 "query_intent": "image_analysis", "workflow": "visual_only",
@@ -135,12 +136,13 @@ def test_image_question_persists_analysis_for_protected_annotation(api, monkeypa
         response = client.post(
             "/api/safety-assistant",
             headers={"Authorization": "Bearer valid"},
-            data={"question": "How many people are visible?"},
+            data={"question": "How many people are visible?", "zone": "  Welding   Zone "},
             files={"image": ("site.jpg", b"image-bytes", "image/jpeg")},
         )
     assert response.status_code == 200, response.text
     result = response.json()
-    assert registered == [("stored-image.jpg", "route-user")]
+    assert registered == [("stored-image.jpg", "route-user", "Welding Zone")]
+    assert records[0]["zone"] == "Welding Zone"
     assert records[0]["owner_uid"] == "route-user"
     assert result["annotated_image_url"] == f"/api/results/{records[0]['analysis_id']}/annotated"
     assert result["detections"][0]["class_name"] == "person"

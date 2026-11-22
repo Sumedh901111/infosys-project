@@ -39,7 +39,7 @@ def init_vector_store(persist_directory: Path) -> None:
         candidate_name = ""
     _active_collection_name = candidate_name if re.fullmatch(r"documind_chunks(?:_rebuild_[a-f0-9]{12})?", candidate_name) else _COLLECTION_NAME
     _collection = _client.get_or_create_collection(name=_active_collection_name, metadata={"hnsw:space": "cosine"})
-    logger.info("ChromaDB ready – collection '%s' has %d entries", _COLLECTION_NAME, _collection.count())
+    logger.info("ChromaDB ready – collection '%s' has %d entries", _active_collection_name, _collection.count())
 
 
 def _ensure_ready():
@@ -235,7 +235,7 @@ def search(
         "RAG retrieval filters: collection=%s persisted_path=%s chunks_before_filter=%d "
         "chunks_after_owner_filter=%d chunks_after_repository_category_filter=%d "
         "owner_filter=%s repository_filter=%s category_filter=%s",
-        _COLLECTION_NAME, _persist_dir, collection_count, owner_count, total,
+        _active_collection_name, _persist_dir, collection_count, owner_count, total,
         owner_uid is not None, bool(repository_id), bool(category),
     )
     if total == 0:
@@ -350,7 +350,7 @@ def _canonical_metadata(metadata: dict[str, Any]) -> dict[str, Any]:
 _QUERY_STOP_WORDS = {
     "a", "an", "and", "are", "at", "be", "before", "by", "can", "do", "does",
     "for", "from", "how", "in", "is", "it", "me", "of", "on", "or", "should",
-    "the", "their", "them", "there", "this", "to", "was", "what", "when", "where",
+    "the", "their", "them", "there", "this", "to", "was", "what", "when", "where", "about",
     "which", "who", "with", "would", "you",
 }
 _ADMIN_CONTENT_MARKERS = (

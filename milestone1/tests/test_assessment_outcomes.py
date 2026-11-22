@@ -155,11 +155,13 @@ def test_legacy_synthetic_metadata_is_removed_once_and_real_values_survive(monke
         connection.execute("DELETE FROM schema_migrations WHERE migration_id = '2026_11_remove_fabricated_workplace_metadata'")
     database.initialize_database()
     rows = {row["item"]: row for row in database.list_violations(owner_uid="reviewer-user")}
-    assert rows["helmet"]["location"] is None and rows["helmet"]["department"] is None
-    assert rows["vest"]["location"] == "North Plant" and rows["vest"]["department"] == "Maintenance"
-    filtered = database.query_violations(owner_uid="reviewer-user", location="Not provided")
-    assert filtered["total"] == 1 and filtered["items"][0]["item"] == "helmet"
-    assert database.violation_monitoring_metrics(owner_uid="reviewer-user")["available_locations"] == ["North Plant", "Not provided"]
+    # Legacy descriptive metadata remains stored for historical integrity, but
+    # is not presented as a user-supplied Workplace Zone.
+    assert rows["helmet"]["zone"] is None and rows["vest"]["zone"] is None
+    assert "location" not in rows["vest"] and "department" not in rows["vest"]
+    filtered = database.query_violations(owner_uid="reviewer-user", zone="Not provided")
+    assert filtered["total"] == 2 and {item["item"] for item in filtered["items"]} == {"helmet", "vest"}
+    assert database.violation_monitoring_metrics(owner_uid="reviewer-user")["available_zones"] == ["Not provided"]
 
 
 def test_outcome_and_review_api_enforces_reviewer_role(monkeypatch, tmp_path):

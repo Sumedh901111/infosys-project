@@ -647,6 +647,7 @@ function renderLatestSavedAnalysis(container, record) {
     details.append(
         makeElement("strong", "dashboard-latest-filename", record.original_filename || "Saved workplace media"),
         makeElement("span", "dashboard-latest-meta", `${mediaType ? mediaType.toUpperCase() : "MEDIA"} · ${formatDate(record.created_at)}`),
+        makeElement("span", "dashboard-latest-meta", `Workplace Zone · ${record.zone || "Not provided"}`),
         makeElement("span", "dashboard-latest-counts", `${personDetections} person detections · ${ppeDetections} PPE detections${mediaType === "video" ? " · video detections may repeat people across frames" : ""}`),
     );
 
@@ -933,6 +934,7 @@ function initUploadPage() {
     const progressLabel = document.getElementById("progressLabel");
     const message = document.getElementById("message");
     const resultPanel = document.getElementById("uploadResult");
+    const workplaceZoneInput = document.getElementById("workplaceZone");
 
     if (!form || !dropzone || !fileInput) return;
 
@@ -964,6 +966,7 @@ function initUploadPage() {
         resultPanel.hidden = true;
         resultPanel.replaceChildren();
         setNotice(message, "");
+        if (workplaceZoneInput) workplaceZoneInput.value = "";
     }
 
     function validateSelection(file) {
@@ -1026,6 +1029,7 @@ function initUploadPage() {
 
         const formData = new FormData();
         formData.append("file", selectedFile);
+        if (workplaceZoneInput?.value.trim()) formData.append("zone", workplaceZoneInput.value.trim());
         try {
             const data = await requestJson(endpoint, { method: "POST", body: formData, timeoutMs: 120000 });
             if (endpoint === "/api/analyze") notifyAnalyticsUpdated();
@@ -1922,6 +1926,7 @@ async function initRowReportsPage() {
                 const row = document.createElement("tr");
                 const mediaCell = makeElement("td", "report-filename-cell");
                 mediaCell.append(makeElement("strong", "", record.original_filename || "Saved analysis"));
+                mediaCell.append(makeElement("small", "muted-copy", `Workplace Zone · ${record.zone || "Not provided"}`));
                 if (record.status !== "completed") mediaCell.append(makeElement("small", "muted-copy", `Analysis ${record.status || "pending"}`));
                 const typeCell = makeElement("td", "report-nowrap", record.media_type === "video" ? "Video" : "Image");
                 const dateCell = makeElement("td", "report-nowrap", formatDate(record.created_at));
@@ -2063,7 +2068,7 @@ async function initCompactReportsPage() {
         const card = makeElement("article", "previous-report-card");
         const head = makeElement("div", "previous-report-head");
         const info = makeElement("div", "");
-        info.append(makeElement("h3", "", record.original_filename || "Saved analysis"), makeElement("p", "muted-copy", formatDate(record.created_at)));
+        info.append(makeElement("h3", "", record.original_filename || "Saved analysis"), makeElement("p", "muted-copy", formatDate(record.created_at)), makeElement("p", "muted-copy", `Workplace Zone · ${record.zone || "Not provided"}`));
         const statusText = record.status !== "completed" ? (record.status === "failed" ? "Analysis failed" : `Analysis ${record.status || "pending"}`) : (record.outcome === "no_violation" ? "No Violation" : "Confirmed Violation");
         const statusClass = record.status !== "completed" ? "report-outcome-muted" : (record.outcome === "no_violation" ? "outcome-no_violation" : "outcome-confirmed_violation");
         head.append(info, makeElement("span", `assessment-outcome-tag ${statusClass}`, statusText));
@@ -4109,8 +4114,7 @@ async function initViolationMonitoringPage() {
     const searchInput = document.getElementById("violationSearchInput");
     const statusFilter = document.getElementById("violationFilterStatus");
     const categoryFilter = document.getElementById("violationFilterCategory");
-    const locationFilter = document.getElementById("violationFilterLocation");
-    const departmentFilter = document.getElementById("violationFilterDepartment");
+    const zoneFilter = document.getElementById("violationFilterZone");
     const severityFilter = document.getElementById("violationFilterSeverity");
     const fromFilter = document.getElementById("violationFilterFrom");
     const toFilter = document.getElementById("violationFilterTo");
@@ -4160,8 +4164,8 @@ async function initViolationMonitoringPage() {
         const params = new URLSearchParams();
         if (statusFilter?.value && statusFilter.value !== "all") params.set("status", statusFilter.value);
         if (categoryFilter?.value && categoryFilter.value !== "all") params.set("item", categoryFilter.value);
-        if (locationFilter?.value && locationFilter.value !== "all") params.set("location", locationFilter.value);
-        if (departmentFilter?.value && departmentFilter.value !== "all") params.set("department", departmentFilter.value);
+        if (zoneFilter?.value && zoneFilter.value !== "all") params.set("zone", zoneFilter.value);
+
         if (severityFilter?.value && severityFilter.value !== "all") params.set("severity", severityFilter.value);
         if (fromFilter?.value) params.set("start_date", fromFilter.value);
         if (toFilter?.value) params.set("end_date", toFilter.value);
@@ -4183,8 +4187,7 @@ async function initViolationMonitoringPage() {
     function clearFiltersExceptStatus() {
         if (searchInput) searchInput.value = "";
         if (categoryFilter) categoryFilter.value = "all";
-        if (locationFilter) locationFilter.value = "all";
-        if (departmentFilter) departmentFilter.value = "all";
+        if (zoneFilter) zoneFilter.value = "all";
         if (severityFilter) severityFilter.value = "all";
         if (fromFilter) fromFilter.value = "";
         if (toFilter) toFilter.value = "";
@@ -4229,28 +4232,15 @@ async function initViolationMonitoringPage() {
                 bar.parentElement?.setAttribute("aria-valuenow", String(rate));
             }
 
-            // Populate Locations dropdown dynamically if empty
-            if (locationFilter && locationFilter.options.length <= 1 && summaryMetrics.available_locations?.length) {
-                const currentVal = locationFilter.value;
-                summaryMetrics.available_locations.forEach((loc) => {
+            if (zoneFilter && zoneFilter.options.length <= 1 && summaryMetrics.available_zones?.length) {
+                const currentVal = zoneFilter.value;
+                summaryMetrics.available_zones.forEach((zone) => {
                     const opt = document.createElement("option");
-                    opt.value = loc;
-                    opt.textContent = loc;
-                    locationFilter.appendChild(opt);
+                    opt.value = zone;
+                    opt.textContent = zone;
+                    zoneFilter.appendChild(opt);
                 });
-                locationFilter.value = currentVal;
-            }
-
-            // Populate Departments dropdown dynamically if empty
-            if (departmentFilter && departmentFilter.options.length <= 1 && summaryMetrics.available_departments?.length) {
-                const currentVal = departmentFilter.value;
-                summaryMetrics.available_departments.forEach((dept) => {
-                    const opt = document.createElement("option");
-                    opt.value = dept;
-                    opt.textContent = dept;
-                    departmentFilter.appendChild(opt);
-                });
-                departmentFilter.value = currentVal;
+                zoneFilter.value = currentVal;
             }
 
             // Render Charts
@@ -4321,24 +4311,24 @@ async function initViolationMonitoringPage() {
         }
 
         // Chart 2: Locations
-        const locCanvas = document.getElementById("locationChart");
-        const locEmpty = document.getElementById("locationEmpty");
-        chartInstances.get("location")?.destroy();
-        if (locCanvas && locEmpty) {
-            const locs = metrics.by_location || [];
-            if (!locs.length) {
-                locCanvas.hidden = true;
-                locEmpty.hidden = false;
+        const zoneCanvas = document.getElementById("zoneChart");
+        const zoneEmpty = document.getElementById("zoneEmpty");
+        chartInstances.get("zone")?.destroy();
+        if (zoneCanvas && zoneEmpty) {
+            const zones = metrics.by_zone || [];
+            if (!zones.length) {
+                zoneCanvas.hidden = true;
+                zoneEmpty.hidden = false;
             } else {
-                locEmpty.hidden = true;
-                locCanvas.hidden = false;
-                const chart = new Chart(locCanvas, {
+                zoneEmpty.hidden = true;
+                zoneCanvas.hidden = false;
+                const chart = new Chart(zoneCanvas, {
                     type: "bar",
                     data: {
-                        labels: locs.map((l) => l.location),
+                        labels: zones.map((zone) => zone.zone),
                         datasets: [{
                             label: "Violations",
-                            data: locs.map((l) => l.count),
+                            data: zones.map((zone) => zone.count),
                             backgroundColor: "rgba(36, 94, 168, .86)",
                             hoverBackgroundColor: "#087f8c",
                             borderRadius: 7,
@@ -4362,7 +4352,7 @@ async function initViolationMonitoringPage() {
                         },
                     },
                 });
-                chartInstances.set("location", chart);
+                chartInstances.set("zone", chart);
             }
         }
 
@@ -4467,7 +4457,7 @@ async function initViolationMonitoringPage() {
 
     async function loadTable() {
         setNotice(noticeElm, "", false);
-        tableBody.innerHTML = `<tr><td colspan="10" class="table-loading-cell">Loading violation records...</td></tr>`;
+        tableBody.innerHTML = `<tr><td colspan="9" class="table-loading-cell">Loading violation records...</td></tr>`;
 
         try {
             const query = buildFilterQuery();
@@ -4546,15 +4536,10 @@ async function initViolationMonitoringPage() {
                 tdType.innerHTML = `<span class="violation-type-badge">${escapeHtml(typeName)}</span>`;
                 tr.appendChild(tdType);
 
-                // 4. Location
+                // 4. Workplace Zone
                 const tdLoc = document.createElement("td");
-                tdLoc.textContent = item.location || "Not provided";
+                tdLoc.textContent = item.zone || "Not provided";
                 tr.appendChild(tdLoc);
-
-                // 5. Department
-                const tdDept = document.createElement("td");
-                tdDept.textContent = item.department || "Not provided";
-                tr.appendChild(tdDept);
 
                 // 6. Worker Ref
                 const tdWorker = document.createElement("td");
@@ -4615,7 +4600,7 @@ async function initViolationMonitoringPage() {
                 filterSummary.textContent = `Showing page ${currentPage} of ${totalPages} · ${totalRecords} matching records`;
             }
         } catch (error) {
-            tableBody.innerHTML = `<tr><td colspan="10" class="table-loading-cell">Failed to load violations: ${escapeHtml(error.message)}</td></tr>`;
+            tableBody.innerHTML = `<tr><td colspan="9" class="table-loading-cell">Failed to load violations: ${escapeHtml(error.message)}</td></tr>`;
             setNotice(noticeElm, error.message || "Failed to query violations.", true);
         }
     }
@@ -4653,8 +4638,8 @@ async function initViolationMonitoringPage() {
         document.getElementById("modalViolationType").textContent = formatItemName(item.item);
         document.getElementById("modalPersonId").textContent = item.person_id || "worker";
         document.getElementById("modalCreatedAt").textContent = formatDate(item.created_at);
-        document.getElementById("modalLocation").textContent = item.location || "Not provided";
-        document.getElementById("modalDepartment").textContent = item.department || "Not provided";
+        document.getElementById("modalZone").textContent = item.zone || "Not provided";
+
 
         const sevElm = document.getElementById("modalSeverityBadge");
         if (sevElm) {
@@ -4784,7 +4769,7 @@ async function initViolationMonitoringPage() {
         if (!mediaModal) return;
         const isVideo = item.media_type === "video";
         if (largeCaption) {
-            largeCaption.textContent = `${formatItemName(item.item)} · ${item.location || ""} · ${formatDate(item.created_at)}`;
+            largeCaption.textContent = `${formatItemName(item.item)} · ${item.zone || "Not provided"} · ${formatDate(item.created_at)}`;
         }
         if (isVideo) {
             if (largeImg) largeImg.hidden = true;
@@ -4826,8 +4811,8 @@ async function initViolationMonitoringPage() {
                 const terms = [];
                 if (query.get("status")) terms.push(`Status: ${query.get("status")}`);
                 if (query.get("item")) terms.push(`Type: ${formatItemName(query.get("item"))}`);
-                if (query.get("location")) terms.push(`Location: ${query.get("location")}`);
-                if (query.get("department")) terms.push(`Dept: ${query.get("department")}`);
+                if (query.get("zone")) terms.push(`Workplace Zone: ${query.get("zone")}`);
+
                 if (query.get("search")) terms.push(`Search: "${query.get("search")}"`);
                 exportScopeText.textContent = terms.length
                     ? `Filters applied: ${terms.join(" · ")} (${totalRecords} records)`
@@ -4917,8 +4902,8 @@ async function initViolationMonitoringPage() {
             if (searchInput) searchInput.value = "";
             if (statusFilter) statusFilter.value = "all";
             if (categoryFilter) categoryFilter.value = "all";
-            if (locationFilter) locationFilter.value = "all";
-            if (departmentFilter) departmentFilter.value = "all";
+            if (zoneFilter) zoneFilter.value = "all";
+
             if (severityFilter) severityFilter.value = "all";
             if (fromFilter) fromFilter.value = "";
             if (toFilter) toFilter.value = "";

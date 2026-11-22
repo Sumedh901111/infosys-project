@@ -1411,3 +1411,7 @@ body[data-page="violations"] .violations-pagination select { min-height: 36px; b
 @media (max-width: 700px) { .review-violation-fields { grid-template-columns: 1fr; } .report-outcome-grid { grid-template-columns: 1fr; } }
 
 .needs-review-preview { display: block; width: 100%; max-height: 220px; margin: .75rem 0; border-radius: 9px; object-fit: contain; background: #edf3f8; }
+.upload-zone-field { display: block; margin-top: 1rem; color: var(--text-strong, #1e3b60); font-weight: 650; }
+#workplaceZone { display: block; width: 100%; margin-top: .35rem; padding: .7rem .8rem; border: 1px solid #cbd9e8; border-radius: 7px; background: #fff; color: #19395f; font: inherit; }
+#workplaceZone:focus { outline: 2px solid #8bb5e1; outline-offset: 1px; }
+#workplaceZoneHelp { display: block; margin-top: .35rem; }

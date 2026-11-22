@@ -137,12 +137,12 @@
                         <div class="panel-heading">
                             <div class="analytics-title-group">
                                 <i class="analytics-heading-icon icon-blue" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M12 2a8 8 0 0 0-8 8c0 5.25 8 12 8 12s8-6.75 8-12a8 8 0 0 0-8-8zm0 11a3 3 0 1 1 0-6 3 3 0 0 1 0 6z"/></svg></i>
-                                <div><p class="kicker">SITE LOCATION</p><h3>Violations by Location</h3></div>
+                                <div><p class="kicker">WORKPLACE ZONE</p><h3>Violations by Zone</h3></div>
                             </div>
                         </div>
                         <div class="chart-canvas-wrap">
-                            <canvas id="locationChart" role="img" aria-label="Horizontal bar chart of violations by site location"></canvas>
-                            <p id="locationEmpty" class="chart-empty" hidden>No location records in current filter.</p>
+                            <canvas id="zoneChart" role="img" aria-label="Horizontal bar chart of violations by workplace zone"></canvas>
+                            <p id="zoneEmpty" class="chart-empty" hidden>No workplace zone records in current filter.</p>
                         </div>
                     </article>
 
@@ -179,7 +179,7 @@
                 <div class="violations-filter-toolbar">
                     <div class="search-input-wrap">
                         <svg class="search-icon" viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>
-                        <input type="search" id="violationSearchInput" placeholder="Search by Worker ID, File, Location, Department, or Notes..." aria-label="Search violations">
+                        <input type="search" id="violationSearchInput" placeholder="Search by Worker ID, File, Workplace Zone, or Notes..." aria-label="Search violations">
                     </div>
 
                     <div class="filter-controls-grid">
@@ -206,16 +206,9 @@
                         </label>
 
                         <label>
-                            <span>Location</span>
-                            <select id="violationFilterLocation">
-                                <option value="all">All Locations</option>
-                            </select>
-                        </label>
-
-                        <label>
-                            <span>Department</span>
-                            <select id="violationFilterDepartment">
-                                <option value="all">All Departments</option>
+                            <span>Workplace Zone</span>
+                            <select id="violationFilterZone">
+                                <option value="all">All Zones</option>
                             </select>
                         </label>
 
@@ -246,7 +239,7 @@
                                 <option value="created_at">Detection Date</option>
                                 <option value="severity">Severity</option>
                                 <option value="status">Status</option>
-                                <option value="location">Location</option>
+                                <option value="zone">Workplace Zone</option>
                                 <option value="item">PPE Type</option>
                             </select>
                         </label>
@@ -288,8 +281,7 @@
                                 <th style="width: 80px;">Detected Image</th>
                                 <th style="width: 140px;">Detection Date/Time</th>
                                 <th style="width: 140px;">PPE Violation</th>
-                                <th style="width: 130px;">Location</th>
-                                <th style="width: 130px;">Department</th>
+                                <th style="width: 170px;">Workplace Zone</th>
                                 <th style="width: 90px;">Worker</th>
                                 <th style="width: 80px;">Severity</th>
                                 <th style="width: 95px;">Status</th>
@@ -299,7 +291,7 @@
                         </thead>
                         <tbody id="violationsTableBody">
                             <tr>
-                                <td colspan="10" class="table-loading-cell">Loading violation records from database...</td>
+                                <td colspan="9" class="table-loading-cell">Loading violation records from database...</td>
                             </tr>
                         </tbody>
                     </table>
@@ -362,8 +354,7 @@
                         <div class="meta-row"><span class="meta-label">Violation Type:</span> <span id="modalViolationType" class="badge-item">--</span></div>
                         <div class="meta-row"><span class="meta-label">Worker / Ref:</span> <span id="modalPersonId">--</span></div>
                         <div class="meta-row"><span class="meta-label">Detection Time:</span> <span id="modalCreatedAt">--</span></div>
-                        <div class="meta-row"><span class="meta-label">Location:</span> <span id="modalLocation">--</span></div>
-                        <div class="meta-row"><span class="meta-label">Department:</span> <span id="modalDepartment">--</span></div>
+                        <div class="meta-row"><span class="meta-label">Workplace Zone:</span> <span id="modalZone">--</span></div>
                         <div class="meta-row"><span class="meta-label">Severity:</span> <span id="modalSeverityBadge" class="severity-badge">--</span></div>
                     </div>
                 </div>

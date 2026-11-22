@@ -42,6 +42,9 @@
                             <img id="imagePreview" class="media-preview" alt="Selected workplace image preview" hidden>
                             <video id="videoPreview" class="media-preview" controls playsinline hidden></video>
                         </div>
+                        <label class="upload-zone-field" for="workplaceZone">Workplace Zone <span class="muted-copy">(optional)</span></label>
+                        <input id="workplaceZone" name="zone" type="text" maxlength="120" autocomplete="off" placeholder="e.g. Fabrication Zone" aria-describedby="workplaceZoneHelp">
+                        <small id="workplaceZoneHelp" class="muted-copy">Enter the zone for this upload. It is not inferred from the media.</small>
                         <div class="upload-actions">
                             <button type="button" class="button button-primary" id="analyzeButton" disabled>Analyze media</button>
                             <button type="button" class="button button-muted" id="uploadOnlyButton" disabled>Upload and validate only</button>

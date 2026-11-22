@@ -216,15 +216,14 @@ def _sync_saved_analysis_violations(connection: sqlite3.Connection, analysis: di
         remarks = violation.get("resolution_remarks") or violation.get("remarks")
         corrective_action = violation.get("corrective_action")
         severity = violation.get("severity") or PPE_SEVERITY_MAP.get(item, "Medium")
-        location = violation.get("location") or analysis.get("location")
-        department = violation.get("department") or analysis.get("department")
+        zone = violation.get("zone") or analysis.get("zone")
         inserted = connection.execute(
             """
             INSERT OR IGNORE INTO violations (
                 violation_id, analysis_id, person_id, item, status, created_at,
                 resolved_at, resolved_by, remarks, evidence_json, location,
-                department, corrective_action, severity
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                department, zone, corrective_action, severity
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """,
             (
                 violation_id,
@@ -237,8 +236,9 @@ def _sync_saved_analysis_violations(connection: sqlite3.Connection, analysis: di
                 resolved_by,
                 remarks,
                 evidence_json,
-                location,
-                department,
+                None,
+                None,
+                zone,
                 corrective_action,
                 severity,
             ),
@@ -250,8 +250,8 @@ def _sync_saved_analysis_violations(connection: sqlite3.Connection, analysis: di
             (evidence_json, violation_id),
         )
         connection.execute(
-            "UPDATE violations SET location = coalesce(location, ?), department = coalesce(department, ?), severity = coalesce(severity, ?) WHERE violation_id = ?",
-            (location, department, severity, violation_id),
+            "UPDATE violations SET zone = coalesce(zone, ?), severity = coalesce(severity, ?) WHERE violation_id = ?",
+            (zone, severity, violation_id),
         )
         if inserted.rowcount:
             changed_at = resolved_at or analysis.get("created_at") or datetime.now(timezone.utc).isoformat()
@@ -309,7 +309,8 @@ def initialize_database() -> None:
                 safety_assessment_json TEXT,
                 owner_uid TEXT,
                 assessment_outcome TEXT,
-                review_decision TEXT
+                review_decision TEXT,
+                zone TEXT
             )
             """
         )
@@ -325,6 +326,8 @@ def initialize_database() -> None:
             connection.execute("ALTER TABLE analyses ADD COLUMN assessment_outcome TEXT")
         if "review_decision" not in columns:
             connection.execute("ALTER TABLE analyses ADD COLUMN review_decision TEXT")
+        if "zone" not in columns:
+            connection.execute("ALTER TABLE analyses ADD COLUMN zone TEXT")
         # Upgrade existing violations table if it does not yet permit 'reviewed'
         table_sql_row = connection.execute(
             "SELECT sql FROM sqlite_master WHERE type='table' AND name='violations'"
@@ -346,6 +349,7 @@ def initialize_database() -> None:
                     evidence_json TEXT,
                     location TEXT,
                     department TEXT,
+                    zone TEXT,
                     corrective_action TEXT,
                     severity TEXT,
                     UNIQUE (analysis_id, person_id, item),
@@ -403,6 +407,7 @@ def initialize_database() -> None:
                 evidence_json TEXT,
                 location TEXT,
                 department TEXT,
+                zone TEXT,
                 corrective_action TEXT,
                 severity TEXT,
                 UNIQUE (analysis_id, person_id, item),
@@ -419,6 +424,8 @@ def initialize_database() -> None:
             connection.execute("ALTER TABLE violations ADD COLUMN location TEXT")
         if "department" not in violation_columns:
             connection.execute("ALTER TABLE violations ADD COLUMN department TEXT")
+        if "zone" not in violation_columns:
+            connection.execute("ALTER TABLE violations ADD COLUMN zone TEXT")
         if "corrective_action" not in violation_columns:
             connection.execute("ALTER TABLE violations ADD COLUMN corrective_action TEXT")
         if "severity" not in violation_columns:
@@ -556,10 +563,14 @@ def initialize_database() -> None:
             CREATE TABLE IF NOT EXISTS media_uploads (
                 stored_filename TEXT PRIMARY KEY,
                 owner_uid TEXT,
-                created_at TEXT NOT NULL
+                created_at TEXT NOT NULL,
+                zone TEXT
             )
             """
         )
+        media_upload_columns = {row["name"] for row in connection.execute("PRAGMA table_info(media_uploads)").fetchall()}
+        if "zone" not in media_upload_columns:
+            connection.execute("ALTER TABLE media_uploads ADD COLUMN zone TEXT")
         connection.execute("CREATE INDEX IF NOT EXISTS analyses_owner_idx ON analyses(owner_uid)")
         connection.execute("CREATE INDEX IF NOT EXISTS documents_owner_idx ON documents(owner_uid)")
         connection.execute("CREATE INDEX IF NOT EXISTS documents_repository_idx ON documents(repository_id)")
@@ -567,7 +578,7 @@ def initialize_database() -> None:
         connection.execute("CREATE INDEX IF NOT EXISTS media_uploads_owner_idx ON media_uploads(owner_uid)")
         connection.execute("CREATE INDEX IF NOT EXISTS repositories_owner_idx ON repositories(owner_uid)")
         existing_assessments = connection.execute(
-            "SELECT analysis_id, status, created_at, safety_assessment_json FROM analyses "
+            "SELECT analysis_id, status, created_at, safety_assessment_json, zone FROM analyses "
             "WHERE status = 'completed' AND safety_assessment_json IS NOT NULL"
         ).fetchall()
         for row in existing_assessments:
@@ -575,6 +586,7 @@ def initialize_database() -> None:
                 "analysis_id": row["analysis_id"],
                 "status": row["status"],
                 "created_at": row["created_at"],
+                "zone": row["zone"],
                 "safety_assessment": json.loads(row["safety_assessment_json"] or "{}"),
             })
         # Recalculate the derived machine outcome from trusted evidence and the
@@ -676,11 +688,11 @@ def migrate_legacy_ownership(admin_uid: str) -> None:
                 )
 
 
-def register_media_upload(stored_filename: str, owner_uid: str) -> None:
+def register_media_upload(stored_filename: str, owner_uid: str, zone: str | None = None) -> None:
     with database_connection() as connection:
         connection.execute(
-            "INSERT OR REPLACE INTO media_uploads (stored_filename, owner_uid, created_at) VALUES (?, ?, ?)",
-            (stored_filename, owner_uid, datetime.now(timezone.utc).isoformat()),
+            "INSERT OR REPLACE INTO media_uploads (stored_filename, owner_uid, created_at, zone) VALUES (?, ?, ?, ?)",
+            (stored_filename, owner_uid, datetime.now(timezone.utc).isoformat(), zone),
         )
 
 
@@ -699,8 +711,8 @@ def create_analysis(record: dict) -> dict:
                 analysis_id, original_filename, stored_filename, media_type,
                 size_bytes, status, created_at, error, detections_json,
                 annotated_filename, safety_assessment_json, owner_uid,
-                assessment_outcome, review_decision
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                assessment_outcome, review_decision, zone
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """,
             (
                 record["analysis_id"],
@@ -717,6 +729,7 @@ def create_analysis(record: dict) -> dict:
                 record.get("owner_uid"),
                 outcome,
                 None,
+                record.get("zone"),
             ),
         )
         _sync_saved_analysis_violations(connection, {
@@ -747,7 +760,7 @@ def _attach_violation_resolution(records: list[dict]) -> list[dict]:
             batch = analysis_ids[start:start + 500]
             placeholders = ",".join("?" for _ in batch)
             rows = connection.execute(
-                f"SELECT violation_id, analysis_id, person_id, item, status, created_at, resolved_at, resolved_by, remarks, evidence_json "
+                f"SELECT violation_id, analysis_id, person_id, item, status, created_at, resolved_at, resolved_by, remarks, evidence_json, zone "
                 f"FROM violations WHERE analysis_id IN ({placeholders})",
                 batch,
             ).fetchall()
@@ -788,6 +801,7 @@ def _attach_violation_resolution(records: list[dict]) -> list[dict]:
                 "resolved_by": resolution["resolved_by"],
                 "resolution_remarks": resolution["remarks"],
                 "evidence": evidence,
+                "zone": resolution.get("zone"),
             })
         assessment["violation_details"] = details
         if details:
@@ -816,7 +830,7 @@ def list_violations(owner_uid: str | None = None, status: str | None = None) -> 
             """
             SELECT v.violation_id, v.analysis_id, v.person_id, v.item, v.status,
                    v.created_at, v.resolved_at, v.resolved_by, v.remarks, v.evidence_json,
-                   v.location, v.department, v.corrective_action, v.severity,
+                   v.zone, v.corrective_action, v.severity,
                    a.original_filename, a.media_type, a.annotated_filename
             FROM violations v JOIN analyses a ON a.analysis_id = v.analysis_id
             """ + where_clause + " ORDER BY v.created_at DESC, v.violation_id",
@@ -837,7 +851,7 @@ def get_violation_detail(violation_id: str, owner_uid: str | None = None) -> dic
             """
             SELECT v.violation_id, v.analysis_id, v.person_id, v.item, v.status,
                    v.created_at, v.resolved_at, v.resolved_by, v.remarks, v.evidence_json,
-                   v.location, v.department, v.corrective_action, v.severity,
+                   v.zone, v.corrective_action, v.severity,
                    a.original_filename, a.media_type, a.annotated_filename
             FROM violations v JOIN analyses a ON a.analysis_id = v.analysis_id
             WHERE v.violation_id = ?
@@ -911,7 +925,7 @@ def update_violation_status(
             """
             SELECT v.violation_id, v.analysis_id, v.person_id, v.item, v.status,
                    v.created_at, v.resolved_at, v.resolved_by, v.remarks, v.evidence_json,
-                   v.location, v.department, v.corrective_action, v.severity,
+                   v.zone, v.corrective_action, v.severity,
                    a.original_filename, a.media_type, a.annotated_filename
             FROM violations v JOIN analyses a ON a.analysis_id = v.analysis_id
             WHERE v.violation_id = ?
@@ -930,8 +944,7 @@ def query_violations(
     owner_uid: str | None = None,
     status: str | None = None,
     item: str | None = None,
-    location: str | None = None,
-    department: str | None = None,
+    zone: str | None = None,
     severity: str | None = None,
     start_date: str | None = None,
     end_date: str | None = None,
@@ -959,18 +972,12 @@ def query_violations(
         norm_item = _normalize_violation_item(item)
         conditions.append("v.item = ?")
         parameters.append(norm_item)
-    if location and location.lower() != "all":
-        if location.casefold() == "not provided":
-            conditions.append("(v.location IS NULL OR trim(v.location) = '')")
+    if zone and zone.lower() != "all":
+        if zone.casefold() == "not provided":
+            conditions.append("(v.zone IS NULL OR trim(v.zone) = '')")
         else:
-            conditions.append("v.location = ?")
-            parameters.append(location)
-    if department and department.lower() != "all":
-        if department.casefold() == "not provided":
-            conditions.append("(v.department IS NULL OR trim(v.department) = '')")
-        else:
-            conditions.append("v.department = ?")
-            parameters.append(department)
+            conditions.append("v.zone = ?")
+            parameters.append(zone)
     if severity and severity.lower() != "all":
         conditions.append("v.severity = ?")
         parameters.append(severity.title())
@@ -983,15 +990,15 @@ def query_violations(
     if search and search.strip():
         term = f"%{search.strip().lower()}%"
         if search.strip().casefold() == "not provided":
-            conditions.append("(v.location IS NULL OR trim(v.location) = '' OR v.department IS NULL OR trim(v.department) = '')")
+            conditions.append("(v.zone IS NULL OR trim(v.zone) = '')")
         else:
             conditions.append(
                 "(LOWER(v.violation_id) LIKE ? OR LOWER(v.person_id) LIKE ? OR LOWER(v.item) LIKE ? "
-                "OR LOWER(COALESCE(v.location, '')) LIKE ? OR LOWER(COALESCE(v.department, '')) LIKE ? "
+                "OR LOWER(COALESCE(v.zone, '')) LIKE ? "
                 "OR LOWER(COALESCE(v.corrective_action, '')) LIKE ? OR LOWER(COALESCE(v.remarks, '')) LIKE ? "
                 "OR LOWER(COALESCE(a.original_filename, '')) LIKE ?)"
             )
-            parameters.extend([term] * 8)
+            parameters.extend([term] * 7)
 
     where_clause = " WHERE " + " AND ".join(conditions) if conditions else ""
 
@@ -999,8 +1006,7 @@ def query_violations(
         "created_at": "v.created_at",
         "date": "v.created_at",
         "item": "v.item",
-        "location": "v.location",
-        "department": "v.department",
+        "zone": "v.zone",
         "status": "v.status",
         "severity": "CASE v.severity WHEN 'Critical' THEN 1 WHEN 'High' THEN 2 WHEN 'Medium' THEN 3 WHEN 'Low' THEN 4 ELSE 5 END",
     }
@@ -1022,7 +1028,7 @@ def query_violations(
             f"""
             SELECT v.violation_id, v.analysis_id, v.person_id, v.item, v.status,
                    v.created_at, v.resolved_at, v.resolved_by, v.remarks, v.evidence_json,
-                   v.location, v.department, v.corrective_action, v.severity,
+                   v.zone, v.corrective_action, v.severity,
                    a.original_filename, a.media_type, a.annotated_filename
             FROM violations v JOIN analyses a ON a.analysis_id = v.analysis_id
             {where_clause}
@@ -1054,8 +1060,7 @@ def violation_monitoring_metrics(
     owner_uid: str | None = None,
     start_date: str | None = None,
     end_date: str | None = None,
-    location: str | None = None,
-    department: str | None = None,
+    zone: str | None = None,
     item: str | None = None,
     status: str | None = None,
     severity: str | None = None,
@@ -1072,18 +1077,12 @@ def violation_monitoring_metrics(
     if end_date:
         conditions.append("substr(v.created_at, 1, 10) <= ?")
         parameters.append(end_date)
-    if location and location.lower() != "all":
-        if location.casefold() == "not provided":
-            conditions.append("(v.location IS NULL OR trim(v.location) = '')")
+    if zone and zone.lower() != "all":
+        if zone.casefold() == "not provided":
+            conditions.append("(v.zone IS NULL OR trim(v.zone) = '')")
         else:
-            conditions.append("v.location = ?")
-            parameters.append(location)
-    if department and department.lower() != "all":
-        if department.casefold() == "not provided":
-            conditions.append("(v.department IS NULL OR trim(v.department) = '')")
-        else:
-            conditions.append("v.department = ?")
-            parameters.append(department)
+            conditions.append("v.zone = ?")
+            parameters.append(zone)
     if item and item.lower() != "all":
         conditions.append("v.item = ?")
         parameters.append(_normalize_violation_item(item))
@@ -1101,15 +1100,15 @@ def violation_monitoring_metrics(
     if search and search.strip():
         term = f"%{search.strip().lower()}%"
         if search.strip().casefold() == "not provided":
-            conditions.append("(v.location IS NULL OR trim(v.location) = '' OR v.department IS NULL OR trim(v.department) = '')")
+            conditions.append("(v.zone IS NULL OR trim(v.zone) = '')")
         else:
             conditions.append(
                 "(LOWER(v.violation_id) LIKE ? OR LOWER(v.person_id) LIKE ? OR LOWER(v.item) LIKE ? "
-                "OR LOWER(COALESCE(v.location, '')) LIKE ? OR LOWER(COALESCE(v.department, '')) LIKE ? "
+                "OR LOWER(COALESCE(v.zone, '')) LIKE ? "
                 "OR LOWER(COALESCE(v.corrective_action, '')) LIKE ? OR LOWER(COALESCE(v.remarks, '')) LIKE ? "
                 "OR LOWER(COALESCE(a.original_filename, '')) LIKE ?)"
             )
-            parameters.extend([term] * 8)
+            parameters.extend([term] * 7)
 
     where_clause = " WHERE " + " AND ".join(conditions) if conditions else ""
 
@@ -1124,7 +1123,7 @@ def violation_monitoring_metrics(
     with database_connection() as connection:
         rows = connection.execute(
             f"""
-            SELECT v.violation_id, v.status, v.item, v.location, v.department,
+            SELECT v.violation_id, v.status, v.item, v.zone,
                    v.severity, v.corrective_action, v.created_at, v.resolved_at
             FROM violations v JOIN analyses a ON a.analysis_id = v.analysis_id
             {where_clause}
@@ -1135,32 +1134,19 @@ def violation_monitoring_metrics(
 
         avail_params = [owner_uid] if owner_uid is not None else []
         avail_where = " AND a.owner_uid = ?" if owner_uid is not None else ""
-        avail_locations = [
-            r["location"] for r in connection.execute(
-                f"SELECT DISTINCT v.location FROM violations v JOIN analyses a ON a.analysis_id = v.analysis_id WHERE v.location IS NOT NULL{avail_where} ORDER BY v.location",
+        avail_zones = [
+            r["zone"] for r in connection.execute(
+                f"SELECT DISTINCT v.zone FROM violations v JOIN analyses a ON a.analysis_id = v.analysis_id WHERE v.zone IS NOT NULL AND trim(v.zone) != ''{avail_where} ORDER BY v.zone",
                 avail_params,
             ).fetchall()
         ]
-        avail_departments = [
-            r["department"] for r in connection.execute(
-                f"SELECT DISTINCT v.department FROM violations v JOIN analyses a ON a.analysis_id = v.analysis_id WHERE v.department IS NOT NULL{avail_where} ORDER BY v.department",
-                avail_params,
-            ).fetchall()
-        ]
-        missing_location = connection.execute(
+        missing_zone = connection.execute(
             "SELECT 1 FROM violations v JOIN analyses a ON a.analysis_id = v.analysis_id "
-            f"WHERE (v.location IS NULL OR trim(v.location) = ''){avail_where} LIMIT 1",
+            f"WHERE (v.zone IS NULL OR trim(v.zone) = ''){avail_where} LIMIT 1",
             avail_params,
         ).fetchone()
-        missing_department = connection.execute(
-            "SELECT 1 FROM violations v JOIN analyses a ON a.analysis_id = v.analysis_id "
-            f"WHERE (v.department IS NULL OR trim(v.department) = ''){avail_where} LIMIT 1",
-            avail_params,
-        ).fetchone()
-        if missing_location:
-            avail_locations.append("Not provided")
-        if missing_department:
-            avail_departments.append("Not provided")
+        if missing_zone:
+            avail_zones.append("Not provided")
         avail_items = [
             r["item"] for r in connection.execute(
                 f"SELECT DISTINCT v.item FROM violations v JOIN analyses a ON a.analysis_id = v.analysis_id WHERE v.item IS NOT NULL{avail_where} ORDER BY v.item",
@@ -1180,8 +1166,7 @@ def violation_monitoring_metrics(
         "boots": 0,
         "goggles": 0,
     }
-    loc_counts: dict[str, int] = {}
-    dept_counts: dict[str, int] = {}
+    zone_counts: dict[str, int] = {}
     sev_counts: dict[str, int] = {}
     with_action_count = 0
     daily_stats: dict[str, dict[str, int]] = {}
@@ -1193,11 +1178,8 @@ def violation_monitoring_metrics(
         it = row["item"]
         cat_counts[it] = cat_counts.get(it, 0) + 1
 
-        loc = row["location"] or "Not provided"
-        loc_counts[loc] = loc_counts.get(loc, 0) + 1
-
-        dept = row["department"] or "Not provided"
-        dept_counts[dept] = dept_counts.get(dept, 0) + 1
+        workplace_zone = row["zone"] or "Not provided"
+        zone_counts[workplace_zone] = zone_counts.get(workplace_zone, 0) + 1
 
         sev = row["severity"] or "Medium"
         sev_counts[sev] = sev_counts.get(sev, 0) + 1
@@ -1216,13 +1198,9 @@ def violation_monitoring_metrics(
         {"item": it, "category": category_display_map.get(it, f"Missing {it.title()}"), "count": cnt}
         for it, cnt in sorted(cat_counts.items(), key=lambda x: x[1], reverse=True)
     ]
-    by_location = [
-        {"location": loc, "count": cnt}
-        for loc, cnt in sorted(loc_counts.items(), key=lambda x: x[1], reverse=True)
-    ]
-    by_department = [
-        {"department": dept, "count": cnt}
-        for dept, cnt in sorted(dept_counts.items(), key=lambda x: x[1], reverse=True)
+    by_zone = [
+        {"zone": workplace_zone, "count": cnt}
+        for workplace_zone, cnt in sorted(zone_counts.items(), key=lambda x: x[1], reverse=True)
     ]
     sev_order = {"Critical": 1, "High": 2, "Medium": 3, "Low": 4}
     by_severity = [
@@ -1243,8 +1221,7 @@ def violation_monitoring_metrics(
         "resolved_violations": status_counts["resolved"],
         "resolution_rate": res_rate,
         "by_category": by_category,
-        "by_location": by_location,
-        "by_department": by_department,
+        "by_zone": by_zone,
         "by_severity": by_severity,
         "trend": trend,
         "corrective_action_stats": {
@@ -1252,8 +1229,7 @@ def violation_monitoring_metrics(
             "pending_count": total - with_action_count,
             "percentage": round(100.0 * with_action_count / total, 1) if total else 0.0,
         },
-        "available_locations": avail_locations,
-        "available_departments": avail_departments,
+        "available_zones": avail_zones,
         "available_items": [
             {"item": it, "label": category_display_map.get(it, it.title())}
             for it in avail_items
@@ -1360,10 +1336,10 @@ def record_assessment_review(
                 connection.execute(
                     """INSERT OR IGNORE INTO violations (
                         violation_id, analysis_id, person_id, item, status, created_at,
-                        remarks, evidence_json, location, department, severity
-                    ) VALUES (?, ?, ?, ?, 'pending', ?, ?, ?, NULL, NULL, ?)""",
+                        remarks, evidence_json, location, department, zone, severity
+                    ) VALUES (?, ?, ?, ?, 'pending', ?, ?, ?, NULL, NULL, ?, ?)""",
                     (violation_id, analysis_id, selected_person, selected_item, now, notes, evidence_json,
-                     PPE_SEVERITY_MAP.get(selected_item, "Medium")),
+                     analysis["zone"], PPE_SEVERITY_MAP.get(selected_item, "Medium")),
                 )
                 saved_findings.append({"person_id": selected_person, "item": selected_item, "violation_id": violation_id})
                 connection.execute(

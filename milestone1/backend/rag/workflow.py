@@ -188,7 +188,7 @@ def _inspect(state, infer, assess) -> dict:
 
 
 def _retrieve(state, embed, search) -> dict:
-    query = state["query"]
+    query = re.sub(r"\bmilestone\s*(\d+)\b", r"milestone \1", state["query"], flags=re.I)
     visual = state.get("visual_evidence") or {}
     summary = visual.get("detected_class_summary", {})
     retrieval_query = query
@@ -196,11 +196,19 @@ def _retrieve(state, embed, search) -> dict:
         retrieval_query += " Visual PPE evidence: " + ", ".join(f"{key} {value}" for key, value in summary.items())
     source_type = _requested_source_type(query)
     hits = search(
-        embed(retrieval_query), top_k=min(state.get("top_k", 5), 3), owner_uid=state.get("owner_uid"),
+        embed(retrieval_query), top_k=min(max(state.get("top_k", 5), 1), 10), owner_uid=state.get("owner_uid"),
         repository_id=state.get("repository_id"), category=state.get("category"),
         source_type=source_type, query_text=retrieval_query,
     )
     logger.info("Safety Assistant retrieval complete: intent=%s returned_chunks=%d", state.get("query_intent"), len(hits))
+    for hit in hits:
+        logger.debug(
+            "Safety Assistant retrieved context: included_in_context=true source=%s page=%s section=%s "
+            "similarity=%s relevance=%s text=%s",
+            hit.get("source") or hit.get("original_filename"), hit.get("page"),
+            hit.get("section_heading") or hit.get("section"), hit.get("similarity"),
+            hit.get("relevance_score"), hit.get("text", ""),
+        )
     if not hits:
         logger.warning("Safety Assistant retrieval returned zero chunks for intent=%s", state.get("query_intent"))
     return {"hits": hits, "executed_nodes": {"document_retrieval"}}

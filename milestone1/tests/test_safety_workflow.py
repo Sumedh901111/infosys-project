@@ -68,14 +68,15 @@ def test_retrieval_forwards_user_repository_category_and_query():
     assert result["hits"] == []
 
 
-def test_retrieval_caps_generation_candidates_at_three_relevant_passages():
+def test_retrieval_honors_requested_passage_count_and_normalizes_milestone_query():
     captured = {}
     _retrieve(
-        {"query": "What PPE is required?", "top_k": 5, "owner_uid": "owner"},
+        {"query": "what was milestone3 about", "top_k": 5, "owner_uid": "owner"},
         lambda _query: [0.1],
         lambda _vector, **filters: captured.update(filters) or [],
     )
-    assert captured["top_k"] == 3
+    assert captured["top_k"] == 5
+    assert "milestone 3" in captured["query_text"].lower()
 
 
 def test_evidence_fusion_preserves_citations_and_page_numbers():

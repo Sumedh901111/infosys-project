@@ -596,11 +596,14 @@ def test_existing_endpoints_unbroken(test_setup, monkeypatch):
             "/api/analyze",
             headers=headers,
             files={"file": ("frame.jpg", _make_dummy_image(), "image/jpeg")},
+            data={"zone": "Assembly Zone"},
         )
         assert res_analyze.status_code == 200
         analyze_data = res_analyze.json()
         assert analyze_data["status"] == "completed"
         assert analyze_data["detections"] == mock_detections
+        saved_analysis = database.get_analysis(analyze_data["analysis_id"], owner_uid="user-existing")
+        assert saved_analysis["zone"] == "Assembly Zone"
         assert "generated_answer" not in analyze_data  # Ensure /api/analyze format is unchanged
 
         # Test /api/knowledge/ask

@@ -160,10 +160,8 @@ def generate_violations_pdf_report(
             filter_parts.append(f"Status: {filters['status'].title()}")
         if filters.get("item") and filters["item"] != "all":
             filter_parts.append(f"PPE Type: {_format_item_name(filters['item'])}")
-        if filters.get("location") and filters["location"] != "all":
-            filter_parts.append(f"Location: {filters['location']}")
-        if filters.get("department") and filters["department"] != "all":
-            filter_parts.append(f"Department: {filters['department']}")
+        if filters.get("zone") and filters["zone"] != "all":
+            filter_parts.append(f"Workplace Zone: {filters['zone']}")
         if filters.get("start_date"):
             filter_parts.append(f"From: {filters['start_date']}")
         if filters.get("end_date"):
@@ -226,7 +224,7 @@ def generate_violations_pdf_report(
                 Paragraph("Date / Time", styles["header"]),
                 Paragraph("Violation Type", styles["header"]),
                 Paragraph("Worker", styles["header"]),
-                Paragraph("Location / Dept", styles["header"]),
+                Paragraph("Workplace Zone", styles["header"]),
                 Paragraph("Severity", styles["header"]),
                 Paragraph("Status", styles["header"]),
                 Paragraph("Corrective Action & Notes", styles["header"]),
@@ -237,9 +235,7 @@ def generate_violations_pdf_report(
             dt_str = str(r.get("created_at") or "")[:19].replace("T", " ")
             item_name = _format_item_name(r.get("item"))
             worker = str(r.get("person_id") or "worker")
-            loc = str(r.get("location") or "Not provided")
-            dept = str(r.get("department") or "Not provided")
-            loc_dept = f"<b>{escape(loc)}</b><br/><font color='#65758b'>{escape(dept)}</font>" if dept else escape(loc)
+            zone = escape(str(r.get("zone") or "Not provided"))
             sev = str(r.get("severity") or "High")
             status = str(r.get("status") or "pending").title()
 
@@ -256,7 +252,7 @@ def generate_violations_pdf_report(
                 Paragraph(escape(dt_str), styles["cell"]),
                 Paragraph(f"<b>{escape(item_name)}</b>", styles["cell"]),
                 Paragraph(escape(worker), styles["cell_muted"]),
-                Paragraph(loc_dept, styles["cell"]),
+                Paragraph(zone, styles["cell"]),
                 Paragraph(escape(sev), styles["cell"]),
                 Paragraph(f"<b>{escape(status)}</b>", styles["cell"]),
                 Paragraph(notes_str, styles["cell"]),
@@ -290,8 +286,7 @@ def generate_violations_csv_report(records: list[dict]) -> str:
         "PPE Category",
         "Violation Type",
         "Person ID",
-        "Location",
-        "Department",
+        "Workplace Zone",
         "Severity",
         "Status",
         "Corrective Action",
@@ -308,8 +303,7 @@ def generate_violations_csv_report(records: list[dict]) -> str:
             r.get("item", ""),
             _format_item_name(r.get("item")),
             r.get("person_id", ""),
-            r.get("location") or "Not provided",
-            r.get("department") or "Not provided",
+            r.get("zone") or "Not provided",
             r.get("severity", ""),
             r.get("status", ""),
             r.get("corrective_action", ""),
@@ -341,8 +335,7 @@ def generate_violations_xlsx_report(
         "Violation Type",
         "PPE Item",
         "Person / Worker",
-        "Location",
-        "Department",
+        "Workplace Zone",
         "Severity",
         "Status",
         "Corrective Action",
@@ -369,8 +362,7 @@ def generate_violations_xlsx_report(
             _format_item_name(r.get("item")),
             r.get("item", ""),
             r.get("person_id", ""),
-            r.get("location") or "Not provided",
-            r.get("department") or "Not provided",
+            r.get("zone") or "Not provided",
             r.get("severity", ""),
             str(r.get("status", "")).title(),
             r.get("corrective_action", ""),
@@ -421,12 +413,12 @@ def generate_violations_xlsx_report(
         sheet2_rows.append(f'<row r="{cur_row}"><c r="A{cur_row}" t="inlineStr"><is><t>{_escape_xml(cat.get("category", cat.get("item")))}</t></is></c><c r="B{cur_row}" t="inlineStr"><is><t>{cat.get("count", 0)}</t></is></c></row>')
         cur_row += 1
 
-    # Breakdown by location
+    # Breakdown by user-supplied workplace zone
     cur_row += 1
-    sheet2_rows.append(f'<row r="{cur_row}"><c r="A{cur_row}" t="inlineStr" s="1"><is><t>Location Breakdown</t></is></c><c r="B{cur_row}" t="inlineStr" s="1"><is><t>Violations</t></is></c></row>')
+    sheet2_rows.append(f'<row r="{cur_row}"><c r="A{cur_row}" t="inlineStr" s="1"><is><t>Workplace Zone Breakdown</t></is></c><c r="B{cur_row}" t="inlineStr" s="1"><is><t>Violations</t></is></c></row>')
     cur_row += 1
-    for loc in metrics.get("by_location", []):
-        sheet2_rows.append(f'<row r="{cur_row}"><c r="A{cur_row}" t="inlineStr"><is><t>{_escape_xml(loc.get("location"))}</t></is></c><c r="B{cur_row}" t="inlineStr"><is><t>{loc.get("count", 0)}</t></is></c></row>')
+    for zone in metrics.get("by_zone", []):
+        sheet2_rows.append(f'<row r="{cur_row}"><c r="A{cur_row}" t="inlineStr"><is><t>{_escape_xml(zone.get("zone"))}</t></is></c><c r="B{cur_row}" t="inlineStr"><is><t>{zone.get("count", 0)}</t></is></c></row>')
         cur_row += 1
 
     sheet2_xml = (
