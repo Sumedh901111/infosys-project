@@ -1687,6 +1687,8 @@ async function initRowReportsPage() {
     let offset = 0;
     let activeRecord = null;
     let pendingDecision = null;
+    let reviewFindings = [];
+    let verifiedPresence = [];
     const objectUrls = new Set();
     summaryButton?.addEventListener("click", () => downloadWorkplaceSummaryPdf(summaryButton));
 
@@ -1748,7 +1750,12 @@ async function initRowReportsPage() {
             const categories = [...new Set(violations.map((entry) => String(entry.item || "").toLowerCase()).filter((item) => itemNames[item]))];
             if (!categories.length) return makeElement("span", "muted-copy", "Confirmed violation recorded");
             const wrap = makeElement("div", "report-category-chips");
-            categories.forEach((item) => wrap.append(makeElement("span", "report-category-chip", `Missing ${itemNames[item]}`)));
+            const confirmed = violations.filter((entry) => itemNames[String(entry.item || "").toLowerCase()]);
+            confirmed.forEach((entry) => {
+                const item = String(entry.item).toLowerCase();
+                const person = entry.person_id ? ` · ${entry.person_id}` : "";
+                wrap.append(makeElement("span", "report-category-chip", `Missing ${itemNames[item]}${person}`));
+            });
             return wrap;
         }
         const people = record.safety_assessment?.person_assessments || [];
@@ -1770,21 +1777,47 @@ async function initRowReportsPage() {
             return `${person.person_id || "Person"} · ${states.join(" · ")}`;
         }).join(" | ") || "Review the saved media and available PPE evidence."));
         const people = record.safety_assessment?.person_assessments || [];
-        const personSelect = document.getElementById("assessmentReviewPerson");
-        personSelect.replaceChildren(...people.map((person) => new Option(person.person_id || "Person", person.person_id || "")));
-        const itemSelect = document.getElementById("assessmentReviewItem");
-        const updateItems = () => {
-            const person = people.find((entry) => String(entry.person_id) === personSelect.value);
-            const required = person?.configured_items || record.safety_assessment?.configured_required_items || record.safety_assessment?.required_items || Object.keys(itemNames);
-            itemSelect.replaceChildren(...required.filter((item) => itemNames[item]).map((item) => new Option(itemNames[item], item)));
+        const requiredItems = record.safety_assessment?.configured_required_items || record.safety_assessment?.required_items || Object.keys(itemNames);
+        const findingsHost = document.getElementById("assessmentReviewFindings");
+        reviewFindings = people.length ? [{ person_id: people[0].person_id, item: (people[0].configured_items || requiredItems).find((item) => itemNames[item]) || "helmet" }] : [];
+        const renderFindingRows = () => {
+            findingsHost.replaceChildren(...reviewFindings.map((finding, index) => {
+                const row = makeElement("div", "assessment-review-finding-row");
+                const personSelect = makeElement("select");
+                personSelect.setAttribute("aria-label", `Person for finding ${index + 1}`);
+                personSelect.replaceChildren(...people.map((person) => new Option(person.person_id || "Person", person.person_id || "")));
+                personSelect.value = finding.person_id;
+                personSelect.addEventListener("change", () => { finding.person_id = personSelect.value; renderFindingRows(); });
+                const person = people.find((entry) => String(entry.person_id) === finding.person_id);
+                const allowed = (person?.configured_items || requiredItems).filter((item) => itemNames[item]);
+                const itemSelect = makeElement("select");
+                itemSelect.setAttribute("aria-label", `Missing PPE for finding ${index + 1}`);
+                itemSelect.replaceChildren(...allowed.map((item) => new Option(itemNames[item], item)));
+                itemSelect.value = allowed.includes(finding.item) ? finding.item : (allowed[0] || "");
+                itemSelect.addEventListener("change", () => { finding.item = itemSelect.value; });
+                row.append(personSelect, itemSelect);
+                if (reviewFindings.length > 1) row.append(makeAction("Remove", () => { reviewFindings.splice(index, 1); renderFindingRows(); }));
+                return row;
+            }));
         };
-        personSelect.onchange = updateItems;
-        updateItems();
+        renderFindingRows();
+        document.getElementById("addAssessmentReviewFinding").onclick = () => {
+            if (!people.length) return;
+            const person = people[0];
+            const allowed = (person.configured_items || requiredItems).filter((item) => itemNames[item]);
+            reviewFindings.push({ person_id: person.person_id, item: allowed[0] || "helmet" });
+            renderFindingRows();
+        };
         document.getElementById("assessmentReviewViolationFields").hidden = true;
         document.getElementById("assessmentReviewNotesLabel").hidden = true;
         document.getElementById("assessmentReviewNotes").value = "";
         document.getElementById("confirmViolationReview").hidden = false;
+        verifiedPresence = [];
         document.getElementById("markNoViolationReview").hidden = false;
+        document.getElementById("markNoViolationReview").disabled = !people.length;
+        document.getElementById("markNoViolationReview").title = "Verify every required PPE item for each person before saving No Violation.";
+        document.getElementById("assessmentReviewPresenceFields").hidden = true;
+        document.getElementById("assessmentReviewPresenceFields").replaceChildren();
         document.getElementById("saveAssessmentReview").hidden = true;
         notice.hidden = true;
         dialog.showModal();
@@ -1800,9 +1833,11 @@ async function initRowReportsPage() {
         const saveButton = document.getElementById("saveAssessmentReview");
         saveButton.disabled = true;
         try {
+            const presenceChecklist = document.getElementById("assessmentReviewPresenceFields");
+            const checkedPresence = [...presenceChecklist.querySelectorAll("input[type=checkbox]:checked")].map((input) => ({ person_id: input.dataset.person, item: input.dataset.item }));
             await requestJson(`/api/results/${encodeURIComponent(activeRecord.analysis_id)}/review`, {
                 method: "POST", headers: { "Content-Type": "application/json" },
-                body: JSON.stringify({ decision, notes, person_id: decision === "confirmed_violation" ? document.getElementById("assessmentReviewPerson").value : null, item: decision === "confirmed_violation" ? document.getElementById("assessmentReviewItem").value : null }),
+                body: JSON.stringify({ decision, notes, findings: decision === "confirmed_violation" ? reviewFindings : undefined, verified_present: decision === "no_violation" ? checkedPresence : undefined }),
             });
             dialog.close();
             broadcastViolationResolutionChanged();
@@ -1820,11 +1855,43 @@ async function initRowReportsPage() {
     });
     document.getElementById("markNoViolationReview").addEventListener("click", () => {
         pendingDecision = "no_violation";
+        const people = activeRecord?.safety_assessment?.person_assessments || [];
+        const required = activeRecord?.safety_assessment?.configured_required_items || activeRecord?.safety_assessment?.required_items || Object.keys(itemNames);
+        const presenceHost = document.getElementById("assessmentReviewPresenceFields");
+        const checkboxes = [];
+        for (const person of people) {
+            const results = person.all_supported_items || person.assessed_items || [];
+            const byItem = new Map(results.map((entry) => [entry.item, entry]));
+            const fieldset = document.createElement("fieldset");
+            fieldset.append(makeElement("legend", "", person.person_id || "Person"));
+            for (const item of required) {
+                if (!itemNames[item]) continue;
+                const label = makeElement("label", "assessment-review-presence-item");
+                const checkbox = document.createElement("input");
+                checkbox.type = "checkbox";
+                checkbox.dataset.person = person.person_id;
+                checkbox.dataset.item = item;
+                const result = byItem.get(item);
+                checkbox.checked = result?.status === "present" && (result?.positive_evidence || []).length > 0;
+                checkbox.addEventListener("change", updatePresenceSaveState);
+                label.append(checkbox, document.createTextNode(`${itemNames[item]} verified present`));
+                fieldset.append(label);
+                checkboxes.push(checkbox);
+            }
+            presenceHost.append(fieldset);
+        }
+        presenceHost.hidden = false;
         document.getElementById("assessmentReviewNotesLabel").hidden = false;
         document.getElementById("confirmViolationReview").hidden = true;
         document.getElementById("markNoViolationReview").hidden = true;
         const save = document.getElementById("saveAssessmentReview"); save.hidden = false; save.textContent = "Save No Violation";
+        updatePresenceSaveState();
     });
+    function updatePresenceSaveState() {
+        const checkboxes = [...document.querySelectorAll("#assessmentReviewPresenceFields input[type=checkbox]")];
+        const save = document.getElementById("saveAssessmentReview");
+        save.disabled = !checkboxes.length || checkboxes.some((checkbox) => !checkbox.checked);
+    }
     document.getElementById("saveAssessmentReview").addEventListener("click", () => { if (pendingDecision) saveReview(pendingDecision); });
     ["closeAssessmentReview", "cancelAssessmentReview"].forEach((id) => document.getElementById(id)?.addEventListener("click", () => dialog.close()));
 
@@ -4481,12 +4548,12 @@ async function initViolationMonitoringPage() {
 
                 // 4. Location
                 const tdLoc = document.createElement("td");
-                tdLoc.textContent = item.location || "Unspecified Location";
+                tdLoc.textContent = item.location || "Not provided";
                 tr.appendChild(tdLoc);
 
                 // 5. Department
                 const tdDept = document.createElement("td");
-                tdDept.textContent = item.department || "General Operations";
+                tdDept.textContent = item.department || "Not provided";
                 tr.appendChild(tdDept);
 
                 // 6. Worker Ref
@@ -4586,8 +4653,8 @@ async function initViolationMonitoringPage() {
         document.getElementById("modalViolationType").textContent = formatItemName(item.item);
         document.getElementById("modalPersonId").textContent = item.person_id || "worker";
         document.getElementById("modalCreatedAt").textContent = formatDate(item.created_at);
-        document.getElementById("modalLocation").textContent = item.location || "Unspecified";
-        document.getElementById("modalDepartment").textContent = item.department || "General Operations";
+        document.getElementById("modalLocation").textContent = item.location || "Not provided";
+        document.getElementById("modalDepartment").textContent = item.department || "Not provided";
 
         const sevElm = document.getElementById("modalSeverityBadge");
         if (sevElm) {

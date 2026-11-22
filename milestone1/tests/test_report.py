@@ -175,7 +175,7 @@ def test_report_download_contains_saved_original_annotated_media_and_decision(mo
             "rules_configured": True,
             "configured_required_items": ["helmet"],
             "person_assessments": [{"person_id": "person-1", "configured_items": ["helmet"], "assessed_items": [{"item": "helmet", "status": "missing"}]}],
-            "violation_details": [{"person_id": "person-1", "item": "helmet", "description": "Missing Helmet"}],
+            "violation_details": [{"person_id": "person-1", "item": "helmet", "description": "Missing Helmet", "class_name": "no_helmet", "confidence": 0.95, "bbox_xyxy": [1, 2, 10, 12]}],
         },
     })
 

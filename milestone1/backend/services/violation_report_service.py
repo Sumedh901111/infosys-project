@@ -237,8 +237,8 @@ def generate_violations_pdf_report(
             dt_str = str(r.get("created_at") or "")[:19].replace("T", " ")
             item_name = _format_item_name(r.get("item"))
             worker = str(r.get("person_id") or "worker")
-            loc = str(r.get("location") or "Unspecified")
-            dept = str(r.get("department") or "")
+            loc = str(r.get("location") or "Not provided")
+            dept = str(r.get("department") or "Not provided")
             loc_dept = f"<b>{escape(loc)}</b><br/><font color='#65758b'>{escape(dept)}</font>" if dept else escape(loc)
             sev = str(r.get("severity") or "High")
             status = str(r.get("status") or "pending").title()
@@ -308,8 +308,8 @@ def generate_violations_csv_report(records: list[dict]) -> str:
             r.get("item", ""),
             _format_item_name(r.get("item")),
             r.get("person_id", ""),
-            r.get("location", ""),
-            r.get("department", ""),
+            r.get("location") or "Not provided",
+            r.get("department") or "Not provided",
             r.get("severity", ""),
             r.get("status", ""),
             r.get("corrective_action", ""),
@@ -369,8 +369,8 @@ def generate_violations_xlsx_report(
             _format_item_name(r.get("item")),
             r.get("item", ""),
             r.get("person_id", ""),
-            r.get("location", ""),
-            r.get("department", ""),
+            r.get("location") or "Not provided",
+            r.get("department") or "Not provided",
             r.get("severity", ""),
             str(r.get("status", "")).title(),
             r.get("corrective_action", ""),

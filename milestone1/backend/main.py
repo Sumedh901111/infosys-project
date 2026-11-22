@@ -286,6 +286,8 @@ class AssessmentReviewUpdate(BaseModel):
     notes: str = Field(..., min_length=1, max_length=2000)
     person_id: str | None = Field(default=None, max_length=100)
     item: Literal["helmet", "vest", "gloves", "boots", "goggles"] | None = None
+    findings: list[dict[str, str]] | None = Field(default=None, max_length=25)
+    verified_present: list[dict[str, str]] | None = Field(default=None, max_length=250)
 
 
 @app.middleware("http")
@@ -1258,6 +1260,8 @@ def review_assessment(analysis_id: str, payload: AssessmentReviewUpdate, request
             request.state.user["uid"],
             person_id=payload.person_id,
             item=payload.item,
+            findings=payload.findings,
+            verified_present=payload.verified_present,
             owner_uid=user_owner_scope(request.state.user),
         )
     except ValueError as error:

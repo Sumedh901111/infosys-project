@@ -1,5 +1,6 @@
 import json
 import hashlib
+import math
 import re
 import sqlite3
 from uuid import uuid4
@@ -11,7 +12,8 @@ from typing import Iterator
 from backend.config import DATABASE_PATH, DOCUMENT_UPLOAD_DIR, MEDIA_UPLOAD_DIR, RESULTS_DIR
 
 
-DEFAULT_WORKPLACE_LOCATIONS = (
+# Retained only to identify and remove metadata fabricated by the old migration.
+_LEGACY_WORKPLACE_LOCATIONS = (
     "Zone A - Framing",
     "Zone B - Scaffolding",
     "Loading Dock 4",
@@ -20,7 +22,7 @@ DEFAULT_WORKPLACE_LOCATIONS = (
     "Assembly Line 2",
 )
 
-DEFAULT_WORKPLACE_DEPARTMENTS = (
+_LEGACY_WORKPLACE_DEPARTMENTS = (
     "Site Construction",
     "Logistics & Staging",
     "Civil Engineering",
@@ -37,14 +39,14 @@ PPE_SEVERITY_MAP = {
 }
 
 
-def _derive_workplace_location(analysis_id: str) -> str:
+def _legacy_workplace_location(analysis_id: str) -> str:
     hash_val = int(hashlib.md5(str(analysis_id or "").encode("utf-8")).hexdigest(), 16)
-    return DEFAULT_WORKPLACE_LOCATIONS[hash_val % len(DEFAULT_WORKPLACE_LOCATIONS)]
+    return _LEGACY_WORKPLACE_LOCATIONS[hash_val % len(_LEGACY_WORKPLACE_LOCATIONS)]
 
 
-def _derive_workplace_department(analysis_id: str, item: str) -> str:
+def _legacy_workplace_department(analysis_id: str, item: str) -> str:
     hash_val = int(hashlib.md5(f"{analysis_id}:{item}".encode("utf-8")).hexdigest(), 16)
-    return DEFAULT_WORKPLACE_DEPARTMENTS[hash_val % len(DEFAULT_WORKPLACE_DEPARTMENTS)]
+    return _LEGACY_WORKPLACE_DEPARTMENTS[hash_val % len(_LEGACY_WORKPLACE_DEPARTMENTS)]
 
 
 def _normalize_violation_item(value: object) -> str:
@@ -56,16 +58,74 @@ def _violation_identity(analysis_id: str, person_id: str, item: str) -> str:
     return hashlib.sha256(stable_key.encode("utf-8")).hexdigest()
 
 
+_NEGATIVE_CLASS_TO_ITEM = {
+    "no helmet": "helmet", "no hardhat": "helmet", "no vest": "vest",
+    "no glove": "gloves", "no gloves": "gloves", "no boot": "boots",
+    "no boots": "boots", "no goggle": "goggles", "no goggles": "goggles",
+}
+_POSITIVE_CLASS_TO_ITEM = {
+    "helmet": "helmet", "hardhat": "helmet", "vest": "vest", "safety vest": "vest",
+    "glove": "gloves", "gloves": "gloves", "boot": "boots", "boots": "boots",
+    "safety boot": "boots", "safety boots": "boots", "goggle": "goggles", "goggles": "goggles",
+}
+
+
+def _is_confirmed_finding(finding: dict, item: str, threshold: float = 0.70) -> bool:
+    label = re.sub(r"[^a-z0-9]+", " ", str(finding.get("class_name") or "").casefold()).strip()
+    bbox = finding.get("bbox_xyxy")
+    try:
+        confidence = float(finding.get("confidence"))
+    except (TypeError, ValueError):
+        return False
+    if not isinstance(bbox, (list, tuple)) or len(bbox) != 4:
+        return False
+    try:
+        coords = [float(value) for value in bbox]
+    except (TypeError, ValueError):
+        return False
+    return (
+        _NEGATIVE_CLASS_TO_ITEM.get(label) == item
+        and all(math.isfinite(value) for value in coords)
+        and coords[2] > coords[0] and coords[3] > coords[1]
+        and 0 <= confidence <= 1 and confidence >= threshold
+    )
+
+
+def _has_positive_evidence(item_result: dict, item: str, threshold: float = 0.70) -> bool:
+    for evidence in item_result.get("positive_evidence") or []:
+        if not isinstance(evidence, dict):
+            continue
+        label = re.sub(r"[^a-z0-9]+", " ", str(evidence.get("class_name") or "").casefold()).strip()
+        if _POSITIVE_CLASS_TO_ITEM.get(label) != item:
+            continue
+        bbox = evidence.get("bbox_xyxy")
+        try:
+            confidence = float(evidence.get("confidence"))
+            coords = [float(value) for value in bbox]
+        except (TypeError, ValueError):
+            continue
+        if (len(coords) == 4 and all(math.isfinite(value) for value in coords)
+                and coords[2] > coords[0] and coords[3] > coords[1]
+                and threshold <= confidence <= 1):
+            return True
+    return False
+
+
 def derive_assessment_outcome(assessment: dict | None, media_type: str, *, has_violation: bool = False) -> str:
     """Return one machine outcome, keeping unresolved evidence out of either final count."""
     if not isinstance(assessment, dict):
         return "needs_review"
     allowed_items = {"helmet", "vest", "gloves", "boots", "goggles"}
     configured_items = set(assessment.get("configured_required_items") or assessment.get("required_items") or allowed_items)
+    try:
+        evidence_threshold = float(assessment.get("ppe_confidence_threshold", 0.70))
+    except (TypeError, ValueError):
+        evidence_threshold = 0.70
     valid_assessment_findings = any(
         isinstance(finding, dict)
         and bool(str(finding.get("person_id") or "").strip())
-        and _normalize_violation_item(finding.get("item")) in allowed_items & configured_items
+        and (item := _normalize_violation_item(finding.get("item"))) in allowed_items & configured_items
+        and _is_confirmed_finding(finding, item, evidence_threshold)
         for finding in assessment.get("violation_details") or []
     )
     if has_violation or valid_assessment_findings:
@@ -73,13 +133,21 @@ def derive_assessment_outcome(assessment: dict | None, media_type: str, *, has_v
     if media_type != "image" or not assessment.get("rules_configured", False):
         return "needs_review"
     required = assessment.get("configured_required_items") or assessment.get("required_items") or []
+    try:
+        positive_threshold = float(assessment.get("ppe_confidence_threshold", 0.70))
+    except (TypeError, ValueError):
+        positive_threshold = 0.70
     people = assessment.get("person_assessments") or []
     if not required or not people:
         return "needs_review"
     for person in people:
         item_results = person.get("all_supported_items") or person.get("assessed_items") or []
         statuses = {str(item.get("item")): str(item.get("status")) for item in item_results if isinstance(item, dict)}
-        if any(statuses.get(item) != "present" for item in required):
+        if any(
+            statuses.get(item) != "present"
+            or not next((_has_positive_evidence(entry, item, positive_threshold) for entry in item_results if isinstance(entry, dict) and entry.get("item") == item), False)
+            for item in required
+        ):
             return "needs_review"
     return "no_violation"
 
@@ -91,7 +159,16 @@ def _sync_saved_analysis_violations(connection: sqlite3.Connection, analysis: di
     grouped: dict[tuple[str, str], list[dict]] = {}
     allowed_items = {"helmet", "vest", "gloves", "boots", "goggles"}
     configured_items = set(assessment.get("configured_required_items") or assessment.get("required_items") or allowed_items)
-    confirmed = list(assessment.get("violation_details") or [])
+    try:
+        threshold = float(assessment.get("ppe_confidence_threshold", 0.70))
+    except (TypeError, ValueError):
+        threshold = 0.70
+    confirmed = [
+        finding for finding in (assessment.get("violation_details") or [])
+        if isinstance(finding, dict)
+        and (item := _normalize_violation_item(finding.get("item"))) in allowed_items & configured_items
+        and _is_confirmed_finding(finding, item, threshold)
+    ]
     # Older assessments may have stored explicit negative evidence in the
     # person/item record without materializing a violation_details entry.
     # Reconstruct only when that saved assessment explicitly marked the item
@@ -108,7 +185,10 @@ def _sync_saved_analysis_violations(connection: sqlite3.Connection, analysis: di
             item = _normalize_violation_item(item_result.get("item"))
             if item not in allowed_items & configured_items:
                 continue
-            confirmed.extend({"person_id": person_id, "item": item_result.get("item"), **evidence} for evidence in evidence_items)
+            confirmed.extend(
+                {"person_id": person_id, "item": item_result.get("item"), **evidence}
+                for evidence in evidence_items if isinstance(evidence, dict) and _is_confirmed_finding(evidence, item, threshold)
+            )
 
     for violation in confirmed:
         person_id = str(violation.get("person_id") or "").strip()
@@ -136,8 +216,8 @@ def _sync_saved_analysis_violations(connection: sqlite3.Connection, analysis: di
         remarks = violation.get("resolution_remarks") or violation.get("remarks")
         corrective_action = violation.get("corrective_action")
         severity = violation.get("severity") or PPE_SEVERITY_MAP.get(item, "Medium")
-        location = violation.get("location") or analysis.get("location") or _derive_workplace_location(analysis["analysis_id"])
-        department = violation.get("department") or analysis.get("department") or _derive_workplace_department(analysis["analysis_id"], item)
+        location = violation.get("location") or analysis.get("location")
+        department = violation.get("department") or analysis.get("department")
         inserted = connection.execute(
             """
             INSERT OR IGNORE INTO violations (
@@ -358,17 +438,36 @@ def initialize_database() -> None:
             )
             """
         )
-        # Backfill any null location, department, or severity for existing rows
+        # Remove legacy hash-derived workplace labels once. Keep real supplied
+        # values intact; missing metadata remains NULL and displays as Not provided.
+        connection.execute("CREATE TABLE IF NOT EXISTS schema_migrations (migration_id TEXT PRIMARY KEY, applied_at TEXT NOT NULL)")
+        metadata_migration = "2026_11_remove_fabricated_workplace_metadata"
+        migration_applied = connection.execute(
+            "SELECT 1 FROM schema_migrations WHERE migration_id = ?", (metadata_migration,)
+        ).fetchone()
+        if not migration_applied:
+            for row in connection.execute("SELECT violation_id, analysis_id, item, location, department FROM violations").fetchall():
+                legacy_location = _legacy_workplace_location(row["analysis_id"])
+                legacy_department = _legacy_workplace_department(row["analysis_id"], row["item"])
+                connection.execute(
+                    "UPDATE violations SET location = ?, department = ? WHERE violation_id = ?",
+                    (None if row["location"] == legacy_location else row["location"],
+                     None if row["department"] == legacy_department else row["department"], row["violation_id"]),
+                )
+            connection.execute(
+                "INSERT INTO schema_migrations (migration_id, applied_at) VALUES (?, ?)",
+                (metadata_migration, datetime.now(timezone.utc).isoformat()),
+            )
+
+        # Severity is an intrinsic category property; workplace metadata has no safe default.
         unassigned = connection.execute(
-            "SELECT violation_id, analysis_id, item FROM violations WHERE location IS NULL OR department IS NULL OR severity IS NULL"
+            "SELECT violation_id, item FROM violations WHERE severity IS NULL"
         ).fetchall()
         for u in unassigned:
-            loc = _derive_workplace_location(u["analysis_id"])
-            dept = _derive_workplace_department(u["analysis_id"], u["item"])
             sev = PPE_SEVERITY_MAP.get(u["item"], "Medium")
             connection.execute(
-                "UPDATE violations SET location = coalesce(location, ?), department = coalesce(department, ?), severity = coalesce(severity, ?) WHERE violation_id = ?",
-                (loc, dept, sev, u["violation_id"]),
+                "UPDATE violations SET severity = coalesce(severity, ?) WHERE violation_id = ?",
+                (sev, u["violation_id"]),
             )
         connection.execute("CREATE INDEX IF NOT EXISTS violations_analysis_idx ON violations(analysis_id)")
         connection.execute("CREATE INDEX IF NOT EXISTS violations_status_idx ON violations(status)")
@@ -478,14 +577,12 @@ def initialize_database() -> None:
                 "created_at": row["created_at"],
                 "safety_assessment": json.loads(row["safety_assessment_json"] or "{}"),
             })
-        # Additive backfill for old saved assessments. Existing analyses and
-        # resolution records remain intact; only the derived outcome column is filled.
+        # Recalculate the derived machine outcome from trusted evidence and the
+        # persisted violation table. Keep analysis/media/history rows unchanged.
         outcome_rows = connection.execute(
-            "SELECT analysis_id, media_type, safety_assessment_json, assessment_outcome FROM analyses WHERE status = 'completed'"
+            "SELECT analysis_id, media_type, safety_assessment_json FROM analyses WHERE status = 'completed'"
         ).fetchall()
         for row in outcome_rows:
-            if row["assessment_outcome"] in {"confirmed_violation", "no_violation", "needs_review"}:
-                continue
             assessment = json.loads(row["safety_assessment_json"] or "{}") if row["safety_assessment_json"] else None
             has_violation = connection.execute(
                 "SELECT 1 FROM violations WHERE analysis_id = ? LIMIT 1", (row["analysis_id"],)
@@ -670,26 +767,11 @@ def _attach_violation_resolution(records: list[dict]) -> list[dict]:
         assessment = record.get("safety_assessment")
         if not isinstance(assessment, dict):
             continue
-        details = assessment.setdefault("violation_details", [])
-        represented = set()
-        for violation in details:
-            person_id = str(violation.get("person_id") or "").strip()
-            item = _normalize_violation_item(violation.get("item"))
-            if person_id and item:
-                represented.add((person_id, item))
-            resolution = resolution_by_key.get((record["analysis_id"], person_id, item))
-            if resolution:
-                violation.update({
-                    "violation_id": resolution["violation_id"],
-                    "resolution_status": resolution["status"],
-                    "resolved_at": resolution["resolved_at"],
-                    "resolved_by": resolution["resolved_by"],
-                    "resolution_remarks": resolution["remarks"],
-                })
-            else:
-                violation.setdefault("resolution_status", "pending")
+        # The persisted violations table is authoritative for confirmed labels.
+        # Assessment payloads can contain stale or malformed model diagnostics.
+        details = []
         for (analysis_id, person_id, item), resolution in resolution_by_key.items():
-            if analysis_id != record["analysis_id"] or (person_id, item) in represented:
+            if analysis_id != record["analysis_id"]:
                 continue
             try:
                 evidence = json.loads(resolution.get("evidence_json") or "[]")
@@ -707,10 +789,15 @@ def _attach_violation_resolution(records: list[dict]) -> list[dict]:
                 "resolution_remarks": resolution["remarks"],
                 "evidence": evidence,
             })
+        assessment["violation_details"] = details
         if details:
             record["outcome"] = "confirmed_violation"
+        elif record.get("review_decision") == "no_violation":
+            record["outcome"] = "no_violation"
+        elif record.get("review_decision") == "needs_review":
+            record["outcome"] = "needs_review"
         else:
-            record["outcome"] = record.get("review_decision") or record.get("assessment_outcome") or derive_assessment_outcome(assessment, record.get("media_type", ""))
+            record["outcome"] = derive_assessment_outcome(assessment, record.get("media_type", ""))
     return records
 
 
@@ -873,11 +960,17 @@ def query_violations(
         conditions.append("v.item = ?")
         parameters.append(norm_item)
     if location and location.lower() != "all":
-        conditions.append("v.location = ?")
-        parameters.append(location)
+        if location.casefold() == "not provided":
+            conditions.append("(v.location IS NULL OR trim(v.location) = '')")
+        else:
+            conditions.append("v.location = ?")
+            parameters.append(location)
     if department and department.lower() != "all":
-        conditions.append("v.department = ?")
-        parameters.append(department)
+        if department.casefold() == "not provided":
+            conditions.append("(v.department IS NULL OR trim(v.department) = '')")
+        else:
+            conditions.append("v.department = ?")
+            parameters.append(department)
     if severity and severity.lower() != "all":
         conditions.append("v.severity = ?")
         parameters.append(severity.title())
@@ -889,13 +982,16 @@ def query_violations(
         parameters.append(end_date)
     if search and search.strip():
         term = f"%{search.strip().lower()}%"
-        conditions.append(
-            "(LOWER(v.violation_id) LIKE ? OR LOWER(v.person_id) LIKE ? OR LOWER(v.item) LIKE ? "
-            "OR LOWER(COALESCE(v.location, '')) LIKE ? OR LOWER(COALESCE(v.department, '')) LIKE ? "
-            "OR LOWER(COALESCE(v.corrective_action, '')) LIKE ? OR LOWER(COALESCE(v.remarks, '')) LIKE ? "
-            "OR LOWER(COALESCE(a.original_filename, '')) LIKE ?)"
-        )
-        parameters.extend([term] * 8)
+        if search.strip().casefold() == "not provided":
+            conditions.append("(v.location IS NULL OR trim(v.location) = '' OR v.department IS NULL OR trim(v.department) = '')")
+        else:
+            conditions.append(
+                "(LOWER(v.violation_id) LIKE ? OR LOWER(v.person_id) LIKE ? OR LOWER(v.item) LIKE ? "
+                "OR LOWER(COALESCE(v.location, '')) LIKE ? OR LOWER(COALESCE(v.department, '')) LIKE ? "
+                "OR LOWER(COALESCE(v.corrective_action, '')) LIKE ? OR LOWER(COALESCE(v.remarks, '')) LIKE ? "
+                "OR LOWER(COALESCE(a.original_filename, '')) LIKE ?)"
+            )
+            parameters.extend([term] * 8)
 
     where_clause = " WHERE " + " AND ".join(conditions) if conditions else ""
 
@@ -977,11 +1073,17 @@ def violation_monitoring_metrics(
         conditions.append("substr(v.created_at, 1, 10) <= ?")
         parameters.append(end_date)
     if location and location.lower() != "all":
-        conditions.append("v.location = ?")
-        parameters.append(location)
+        if location.casefold() == "not provided":
+            conditions.append("(v.location IS NULL OR trim(v.location) = '')")
+        else:
+            conditions.append("v.location = ?")
+            parameters.append(location)
     if department and department.lower() != "all":
-        conditions.append("v.department = ?")
-        parameters.append(department)
+        if department.casefold() == "not provided":
+            conditions.append("(v.department IS NULL OR trim(v.department) = '')")
+        else:
+            conditions.append("v.department = ?")
+            parameters.append(department)
     if item and item.lower() != "all":
         conditions.append("v.item = ?")
         parameters.append(_normalize_violation_item(item))
@@ -998,13 +1100,16 @@ def violation_monitoring_metrics(
         parameters.append(severity.title())
     if search and search.strip():
         term = f"%{search.strip().lower()}%"
-        conditions.append(
-            "(LOWER(v.violation_id) LIKE ? OR LOWER(v.person_id) LIKE ? OR LOWER(v.item) LIKE ? "
-            "OR LOWER(COALESCE(v.location, '')) LIKE ? OR LOWER(COALESCE(v.department, '')) LIKE ? "
-            "OR LOWER(COALESCE(v.corrective_action, '')) LIKE ? OR LOWER(COALESCE(v.remarks, '')) LIKE ? "
-            "OR LOWER(COALESCE(a.original_filename, '')) LIKE ?)"
-        )
-        parameters.extend([term] * 8)
+        if search.strip().casefold() == "not provided":
+            conditions.append("(v.location IS NULL OR trim(v.location) = '' OR v.department IS NULL OR trim(v.department) = '')")
+        else:
+            conditions.append(
+                "(LOWER(v.violation_id) LIKE ? OR LOWER(v.person_id) LIKE ? OR LOWER(v.item) LIKE ? "
+                "OR LOWER(COALESCE(v.location, '')) LIKE ? OR LOWER(COALESCE(v.department, '')) LIKE ? "
+                "OR LOWER(COALESCE(v.corrective_action, '')) LIKE ? OR LOWER(COALESCE(v.remarks, '')) LIKE ? "
+                "OR LOWER(COALESCE(a.original_filename, '')) LIKE ?)"
+            )
+            parameters.extend([term] * 8)
 
     where_clause = " WHERE " + " AND ".join(conditions) if conditions else ""
 
@@ -1042,6 +1147,20 @@ def violation_monitoring_metrics(
                 avail_params,
             ).fetchall()
         ]
+        missing_location = connection.execute(
+            "SELECT 1 FROM violations v JOIN analyses a ON a.analysis_id = v.analysis_id "
+            f"WHERE (v.location IS NULL OR trim(v.location) = ''){avail_where} LIMIT 1",
+            avail_params,
+        ).fetchone()
+        missing_department = connection.execute(
+            "SELECT 1 FROM violations v JOIN analyses a ON a.analysis_id = v.analysis_id "
+            f"WHERE (v.department IS NULL OR trim(v.department) = ''){avail_where} LIMIT 1",
+            avail_params,
+        ).fetchone()
+        if missing_location:
+            avail_locations.append("Not provided")
+        if missing_department:
+            avail_departments.append("Not provided")
         avail_items = [
             r["item"] for r in connection.execute(
                 f"SELECT DISTINCT v.item FROM violations v JOIN analyses a ON a.analysis_id = v.analysis_id WHERE v.item IS NOT NULL{avail_where} ORDER BY v.item",
@@ -1074,10 +1193,10 @@ def violation_monitoring_metrics(
         it = row["item"]
         cat_counts[it] = cat_counts.get(it, 0) + 1
 
-        loc = row["location"] or "Unspecified"
+        loc = row["location"] or "Not provided"
         loc_counts[loc] = loc_counts.get(loc, 0) + 1
 
-        dept = row["department"] or "General"
+        dept = row["department"] or "Not provided"
         dept_counts[dept] = dept_counts.get(dept, 0) + 1
 
         sev = row["severity"] or "Medium"
@@ -1186,6 +1305,8 @@ def record_assessment_review(
     *,
     person_id: str | None = None,
     item: str | None = None,
+    findings: list[dict] | None = None,
+    verified_present: list[dict] | None = None,
     owner_uid: str | None = None,
 ) -> dict | None:
     """Persist an authorized human review and its audit event; optionally create a reviewer-confirmed violation."""
@@ -1196,6 +1317,7 @@ def record_assessment_review(
         raise ValueError("Review notes are required.")
     now = datetime.now(timezone.utc).isoformat()
     review_id = uuid4().hex
+    saved_findings: list[dict] = []
     with database_connection() as connection:
         connection.execute("BEGIN IMMEDIATE")
         query = "SELECT * FROM analyses WHERE analysis_id = ?"
@@ -1213,44 +1335,81 @@ def record_assessment_review(
         assessment = json.loads(analysis["safety_assessment_json"] or "{}")
 
         if decision == "confirmed_violation":
-            if not person_id or item not in {"helmet", "vest", "gloves", "boots", "goggles"}:
-                raise ValueError("A person and PPE category are required to confirm a violation.")
-            people = assessment.get("person_assessments") or []
-            if person_id not in {str(person.get("person_id")) for person in people}:
-                raise ValueError("The selected person is not part of this saved assessment.")
+            selections = findings or ([{"person_id": person_id, "item": item}] if person_id and item else [])
+            if not selections:
+                raise ValueError("Select at least one person and missing PPE category.")
+            people = {str(person.get("person_id")): person for person in assessment.get("person_assessments") or []}
             configured_items = set(assessment.get("configured_required_items") or assessment.get("required_items") or {"helmet", "vest", "gloves", "boots", "goggles"})
-            if item not in configured_items:
-                raise ValueError("The selected PPE category is not required by this assessment's workplace policy.")
-            evidence_json = json.dumps([{
-                "source": "authorized_human_review",
-                "review_id": review_id,
-                "notes": notes,
-            }], separators=(",", ":"))
-            violation_id = _violation_identity(analysis_id, person_id, item)
-            connection.execute(
-                """INSERT OR IGNORE INTO violations (
-                    violation_id, analysis_id, person_id, item, status, created_at,
-                    remarks, evidence_json, location, department, severity
-                ) VALUES (?, ?, ?, ?, 'pending', ?, ?, ?, ?, ?, ?)""",
-                (
-                    violation_id, analysis_id, person_id, item, now, notes, evidence_json,
-                    _derive_workplace_location(analysis_id),
-                    _derive_workplace_department(analysis_id, item),
-                    PPE_SEVERITY_MAP.get(item, "Medium"),
-                ),
-            )
+            normalized = []
+            for finding in selections:
+                selected_person = str(finding.get("person_id") or "").strip()
+                selected_item = _normalize_violation_item(finding.get("item"))
+                if selected_person not in people:
+                    raise ValueError("Every selected person must belong to this saved assessment.")
+                if selected_item not in {"helmet", "vest", "gloves", "boots", "goggles"} or selected_item not in configured_items:
+                    raise ValueError("Every selected PPE category must be required by this assessment's workplace policy.")
+                pair = (selected_person, selected_item)
+                if pair not in normalized:
+                    normalized.append(pair)
+            for selected_person, selected_item in normalized:
+                finding_review_id = uuid4().hex
+                evidence_json = json.dumps([{
+                    "source": "authorized_human_review", "review_id": finding_review_id, "notes": notes,
+                }], separators=(",", ":"))
+                violation_id = _violation_identity(analysis_id, selected_person, selected_item)
+                connection.execute(
+                    """INSERT OR IGNORE INTO violations (
+                        violation_id, analysis_id, person_id, item, status, created_at,
+                        remarks, evidence_json, location, department, severity
+                    ) VALUES (?, ?, ?, ?, 'pending', ?, ?, ?, NULL, NULL, ?)""",
+                    (violation_id, analysis_id, selected_person, selected_item, now, notes, evidence_json,
+                     PPE_SEVERITY_MAP.get(selected_item, "Medium")),
+                )
+                saved_findings.append({"person_id": selected_person, "item": selected_item, "violation_id": violation_id})
+                connection.execute(
+                    "INSERT INTO assessment_review_history (review_id, analysis_id, decision, person_id, item, notes, changed_by, changed_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+                    (finding_review_id, analysis_id, decision, selected_person, selected_item, notes, changed_by, now),
+                )
         elif decision == "no_violation":
             existing = connection.execute(
                 "SELECT 1 FROM violations WHERE analysis_id = ? LIMIT 1", (analysis_id,)
             ).fetchone()
             if existing:
                 raise ValueError("This analysis already has confirmed violation records and cannot be marked No Violation.")
-
-        connection.execute(
-            "INSERT INTO assessment_review_history (review_id, analysis_id, decision, person_id, item, notes, changed_by, changed_at) "
-            "VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
-            (review_id, analysis_id, decision, person_id, item, notes, changed_by, now),
-        )
+            required = assessment.get("configured_required_items") or assessment.get("required_items") or []
+            try:
+                positive_threshold = float(assessment.get("ppe_confidence_threshold", 0.70))
+            except (TypeError, ValueError):
+                positive_threshold = 0.70
+            people = assessment.get("person_assessments") or []
+            if analysis["media_type"] != "image" or not required or not people:
+                raise ValueError("No Violation requires a complete image assessment with positively verified required PPE for every person.")
+            verified_pairs = {
+                (str(entry.get("person_id") or ""), _normalize_violation_item(entry.get("item")))
+                for entry in (verified_present or []) if isinstance(entry, dict)
+            }
+            required_pairs = set()
+            for person in people:
+                results = person.get("all_supported_items") or person.get("assessed_items") or []
+                by_item = {entry.get("item"): entry for entry in results if isinstance(entry, dict)}
+                for category in required:
+                    pair = (str(person.get("person_id") or ""), category)
+                    required_pairs.add(pair)
+                    model_positive = by_item.get(category, {}).get("status") == "present" and _has_positive_evidence(by_item.get(category, {}), category, positive_threshold)
+                    if not model_positive and pair not in verified_pairs:
+                        raise ValueError("No Violation requires positive model evidence or an explicit reviewer verification for every required item and person.")
+            if verified_pairs - required_pairs:
+                raise ValueError("Reviewer verification includes a person or PPE category outside this assessment.")
+            for selected_person, category in sorted(required_pairs):
+                    connection.execute(
+                        "INSERT INTO assessment_review_history (review_id, analysis_id, decision, person_id, item, notes, changed_by, changed_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+                        (uuid4().hex, analysis_id, decision, selected_person, category, notes, changed_by, now),
+                    )
+        if decision == "needs_review":
+            connection.execute(
+                "INSERT INTO assessment_review_history (review_id, analysis_id, decision, person_id, item, notes, changed_by, changed_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+                (review_id, analysis_id, decision, person_id, item, notes, changed_by, now),
+            )
         connection.execute(
             "UPDATE analyses SET review_decision = ? WHERE analysis_id = ?",
             (decision, analysis_id),
@@ -1264,6 +1423,7 @@ def record_assessment_review(
         "notes": notes,
         "changed_by": changed_by,
         "changed_at": now,
+        "findings": saved_findings,
     }
 
 

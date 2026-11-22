@@ -4,6 +4,12 @@ from backend import database
 
 
 def _record(analysis_id, owner_uid, media_type, detections, assessment):
+    if isinstance(assessment, dict):
+        assessment = {**assessment, "violation_details": [
+            {**entry, "bbox_xyxy": entry.get("bbox_xyxy", [1, 2, 10, 12])}
+            if isinstance(entry, dict) and entry.get("class_name") and entry.get("confidence") is not None else entry
+            for entry in assessment.get("violation_details", [])
+        ]}
     return {
         "analysis_id": analysis_id,
         "original_filename": f"{analysis_id}.jpg",
@@ -38,7 +44,7 @@ def test_analytics_people_and_confirmed_violations_are_saved_and_user_scoped(mon
             "status": "completed",
             "unique_person_count": 1,
             "person_assessments": [{"person_id": "person-1", "safety_score": 50, "risk_level": "high"}],
-            "violation_details": [{"person_id": "person-1", "item": "gloves", "class_name": "no_gloves"}],
+            "violation_details": [{"person_id": "person-1", "item": "gloves", "class_name": "no_gloves", "confidence": 0.92}],
         },
     ))
     database.create_analysis(_record(
@@ -61,8 +67,8 @@ def test_analytics_people_and_confirmed_violations_are_saved_and_user_scoped(mon
             "unique_person_count": 1,
             "person_assessments": [{"person_id": "person-1", "safety_score": 0, "risk_level": "high"}],
             "violation_details": [
-                {"person_id": "person-1", "item": "helmet", "class_name": "no_helmet"},
-                {"person_id": "person-1", "item": "gloves", "class_name": "no_gloves"},
+                {"person_id": "person-1", "item": "helmet", "class_name": "no_helmet", "confidence": 0.94},
+                {"person_id": "person-1", "item": "gloves", "class_name": "no_gloves", "confidence": 0.92},
             ],
         },
     ))
@@ -115,9 +121,9 @@ def test_analytics_normalizes_five_ppe_categories_and_deduplicates_confirmed_ass
             "status": "completed",
             "person_assessments": [{"person_id": "worker-1", "safety_score": 75, "risk_level": "moderate"}],
             "violation_details": [
-                {"person_id": "worker-1", "item": "gloves", "class_name": "no_gloves"},
-                {"person_id": "worker-1", "item": "Gloves", "class_name": "No_Gloves"},
-                {"person_id": "worker-1", "item": "boots", "class_name": "no_boots"},
+                {"person_id": "worker-1", "item": "gloves", "class_name": "no_gloves", "confidence": 0.97},
+                {"person_id": "worker-1", "item": "Gloves", "class_name": "No_Gloves", "confidence": 0.97},
+                {"person_id": "worker-1", "item": "boots", "class_name": "no_boots", "confidence": 0.95},
             ],
         },
     ))

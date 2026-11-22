@@ -1331,6 +1331,12 @@ body[data-page="violations"] .violations-pagination select { min-height: 36px; b
 .review-dialog label { display: grid; gap: .45rem; font-weight: 650; }
 .review-dialog textarea, .review-dialog select { width: 100%; }
 .review-violation-fields { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 1rem; }
+.assessment-review-findings { display: grid; gap: .55rem; grid-column: 1 / -1; }
+.assessment-review-finding-row { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) auto; gap: .6rem; align-items: center; }
+.assessment-review-presence { display: grid; gap: .6rem; padding: .75rem; border: 1px solid #d9e5f1; border-radius: 9px; background: #f8fbff; }
+.assessment-review-presence fieldset { display: flex; flex-wrap: wrap; gap: .5rem 1rem; border: 0; padding: 0; margin: 0; }
+.assessment-review-presence legend { color: #294d72; font-weight: 700; margin-bottom: .35rem; }
+.assessment-review-presence-item { display: inline-flex !important; grid-template-columns: auto 1fr; align-items: center; gap: .4rem !important; font-weight: 500 !important; }
 .assessment-review-history { border-top: 1px solid #dce5ef; padding-top: .75rem; }
 .assessment-review-history p { overflow-wrap: anywhere; }
 .original-media-cell .annotated-thumb { width: min(180px, 28vw); max-height: 120px; object-fit: cover; border-radius: 8px; }

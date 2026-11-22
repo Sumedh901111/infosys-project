@@ -4,6 +4,7 @@ import pytest
 
 
 def _analysis(analysis_id, owner_uid, violations):
+    violations = [{**entry, "bbox_xyxy": entry.get("bbox_xyxy", [1, 2, 10, 12])} for entry in violations]
     return {
         "analysis_id": analysis_id,
         "original_filename": f"{analysis_id}.jpg",
@@ -41,8 +42,8 @@ def test_violation_resolution_persists_reopens_tracks_history_and_is_owner_scope
     violation = pending[0]
     assert violation["status"] == "pending"
     assert violation["evidence"] == [
-        {"class_name": "no_gloves", "confidence": 0.95},
-        {"class_name": "No_Gloves", "confidence": 0.92},
+        {"class_name": "no_gloves", "confidence": 0.95, "bbox_xyxy": [1, 2, 10, 12]},
+        {"class_name": "No_Gloves", "confidence": 0.92, "bbox_xyxy": [1, 2, 10, 12]},
     ]
     assert database.list_violations(owner_uid="user-a", status="resolved") == []
     assert database.update_violation_status(

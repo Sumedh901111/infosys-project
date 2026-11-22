@@ -53,9 +53,11 @@
             <p id="assessmentReviewMediaName" class="muted-copy"></p>
             <div id="assessmentReviewEvidence" class="assessment-review-evidence"></div>
             <div id="assessmentReviewViolationFields" class="review-violation-fields" hidden>
-                <label>Person<select id="assessmentReviewPerson" required></select></label>
-                <label>Missing PPE<select id="assessmentReviewItem" required></select></label>
+                <div id="assessmentReviewFindings" class="assessment-review-findings"></div>
+                <button type="button" class="button button-muted button-small" id="addAssessmentReviewFinding">Add another person / PPE finding</button>
+                <div hidden><label>Person<select id="assessmentReviewPerson"></select></label><label>Missing PPE<select id="assessmentReviewItem"></select></label></div>
             </div>
+            <div id="assessmentReviewPresenceFields" class="assessment-review-presence" hidden></div>
             <label id="assessmentReviewNotesLabel" hidden>Review notes<textarea id="assessmentReviewNotes" rows="3" maxlength="2000" placeholder="Add a brief review note."></textarea></label>
             <p id="assessmentReviewNotice" class="notice error" role="alert" hidden></p>
             <div id="assessmentReviewHistory" class="assessment-review-history"></div>

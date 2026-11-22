@@ -15,6 +15,10 @@ from backend.services.violation_report_service import (
 
 
 def _sample_analysis(analysis_id, owner_uid, violations, location=None, department=None):
+    # These are explicit synthetic PPE findings for database/API tests. Keep
+    # the class signal present so tests exercise the same confirmation contract.
+    class_for_item = {"helmet": "no_helmet", "vest": "no_vest", "gloves": "no_gloves", "boots": "no_boots", "goggles": "no_goggles"}
+    violations = [{**entry, "class_name": entry.get("class_name") or class_for_item.get(entry.get("item")), "confidence": entry.get("confidence", 0.95), "bbox_xyxy": entry.get("bbox_xyxy", [1, 2, 10, 12])} for entry in violations]
     return {
         "analysis_id": analysis_id,
         "original_filename": f"{analysis_id}.jpg",
