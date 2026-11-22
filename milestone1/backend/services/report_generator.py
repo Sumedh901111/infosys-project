@@ -23,7 +23,7 @@ from reportlab.platypus import (
     Table,
     TableStyle,
 )
-from backend.config import ANNOTATED_DIR
+from backend.config import ANNOTATED_DIR, MEDIA_UPLOAD_DIR
 
 logger = logging.getLogger(__name__)
 
@@ -491,6 +491,57 @@ def generate_analysis_pdf(record: dict, detector_info: dict | None = None) -> by
         ("RIGHTPADDING", (0, 0), (-1, -1), 8),
     ]))
     story.append(summary_banner)
+    assessment_outcome = record.get("outcome") or (safety_assessment or {}).get("outcome") or "needs_review"
+    outcome_labels = {
+        "confirmed_violation": "CONFIRMED VIOLATION",
+        "no_violation": "NO VIOLATION · ALL REQUIRED PPE VERIFIED PRESENT",
+        "needs_review": "NEEDS REVIEW · EVIDENCE INCOMPLETE OR AMBIGUOUS",
+    }
+    outcome_colors = {
+        "confirmed_violation": "#a33040",
+        "no_violation": "#167457",
+        "needs_review": "#8a620d",
+    }
+    outcome_label = outcome_labels.get(assessment_outcome, outcome_labels["needs_review"])
+    story.append(Paragraph(
+        f"<b>Assessment outcome:</b> <font color='{outcome_colors.get(assessment_outcome, outcome_colors['needs_review'])}'><b>{outcome_label}</b></font>",
+        body_style,
+    ))
+    review_history = record.get("review_history") or []
+    final_timestamp = (
+        review_history[-1].get("changed_at")
+        if review_history and record.get("review_decision")
+        else created_at
+    )
+    confirmed_items = []
+    for violation in (safety_assessment or {}).get("violation_details") or []:
+        item = str(violation.get("item") or "").strip().lower()
+        if item and item not in confirmed_items:
+            confirmed_items.append(item)
+    category_labels = {
+        "helmet": "Missing Helmet", "vest": "Missing Safety Vest", "gloves": "Missing Gloves",
+        "boots": "Missing Boots", "goggles": "Missing Goggles",
+    }
+    missing_ppe_text = ", ".join(category_labels[item] for item in confirmed_items if item in category_labels)
+    if assessment_outcome == "confirmed_violation" and not missing_ppe_text:
+        missing_ppe_text = "Confirmed violation category recorded in the saved assessment."
+    elif assessment_outcome == "no_violation":
+        missing_ppe_text = "None · all required PPE verified present."
+    elif assessment_outcome == "needs_review":
+        missing_ppe_text = "No final decision recorded."
+    decision_rows = [
+        [Paragraph("<b>Final decision time</b>", table_cell_bold), Paragraph(_format_datetime(final_timestamp), table_cell_style)],
+        [Paragraph("<b>Confirmed missing PPE</b>", table_cell_bold), Paragraph(missing_ppe_text, table_cell_style)],
+    ]
+    decision_table = Table(decision_rows, colWidths=[CONTENT_WIDTH * 0.24, CONTENT_WIDTH * 0.76])
+    decision_table.setStyle(TableStyle([
+        ("BACKGROUND", (0, 0), (-1, -1), colors.HexColor("#f2f7fc")),
+        ("GRID", (0, 0), (-1, -1), .5, colors.HexColor("#dbe6f1")),
+        ("VALIGN", (0, 0), (-1, -1), "TOP"),
+        ("TOPPADDING", (0, 0), (-1, -1), 6), ("BOTTOMPADDING", (0, 0), (-1, -1), 6),
+        ("LEFTPADDING", (0, 0), (-1, -1), 7), ("RIGHTPADDING", (0, 0), (-1, -1), 7),
+    ]))
+    story.append(decision_table)
     story.append(Spacer(1, 12))
 
     # ==========================================
@@ -566,7 +617,25 @@ def generate_analysis_pdf(record: dict, detector_info: dict | None = None) -> by
     # ==========================================
     # 3. ANNOTATED MEDIA
     # ==========================================
-    story.append(Paragraph("2. Annotated Media Visualization", section_heading_style))
+    story.append(Paragraph("2. Original Image", section_heading_style))
+    original_filename_for_path = str(record.get("stored_filename") or "")
+    original_path = MEDIA_UPLOAD_DIR / Path(original_filename_for_path).name if original_filename_for_path else None
+    original_embedded = False
+    if original_path and original_path.is_file() and Path(original_filename_for_path).name == original_filename_for_path and media_type == "image":
+        try:
+            with PILImage.open(original_path) as img:
+                original_width, original_height = img.size
+            original_ratio = min(CONTENT_WIDTH / original_width, 240.0 / original_height)
+            original_flowable = Image(str(original_path), width=original_width * original_ratio, height=original_height * original_ratio)
+            original_flowable.hAlign = "CENTER"
+            story.append(original_flowable)
+            original_embedded = True
+        except Exception as error:
+            logger.warning("Could not embed original analysis image: %s", error)
+    if not original_embedded:
+        story.append(Paragraph("Original image is unavailable in saved media storage.", body_muted))
+    story.append(Spacer(1, 8))
+    story.append(Paragraph("3. Annotated Media Visualization", section_heading_style))
 
     annotated_image_embedded = False
     if annotated_filename and status == "completed":
@@ -641,7 +710,7 @@ def generate_analysis_pdf(record: dict, detector_info: dict | None = None) -> by
     # ==========================================
     # 4. SUMMARY CHARTS
     # ==========================================
-    story.append(Paragraph("3. Summary Charts", section_heading_style))
+    story.append(Paragraph("4. Summary Charts", section_heading_style))
 
     chart_class_buf = _generate_class_chart(detections) if detections else None
     chart_conf_buf = _generate_confidence_chart(detections) if detections else None
@@ -695,7 +764,7 @@ def generate_analysis_pdf(record: dict, detector_info: dict | None = None) -> by
     # ==========================================
     # 5. DETECTION DETAILS TABLE
     # ==========================================
-    story.append(Paragraph("4. Detection Details", section_heading_style))
+    story.append(Paragraph("5. Detection Details", section_heading_style))
 
     if not detections:
         empty_det_msg = (
@@ -797,7 +866,7 @@ def generate_analysis_pdf(record: dict, detector_info: dict | None = None) -> by
     # ==========================================
     # 6. SAFETY ASSESSMENT
     # ==========================================
-    story.append(Paragraph("5. Safety Assessment & Rule Evaluation", section_heading_style))
+    story.append(Paragraph("6. Safety Assessment & Rule Evaluation", section_heading_style))
 
     if not safety_assessment:
         story.append(Paragraph(
@@ -874,7 +943,7 @@ def generate_analysis_pdf(record: dict, detector_info: dict | None = None) -> by
                 # Keep the report display aligned with person/item classifications.
                 raw_status = p.get("status", "unknown")
                 if isinstance(raw_status, str) and raw_status.upper() in {"INSUFFICIENT_DATA", "INSUFFICIENT_EVIDENCE"}:
-                    p_status = "Status not confirmed"
+                    p_status = "INCONCLUSIVE"
                 else:
                     p_status = str(raw_status).replace("_", " ").capitalize()
                 raw_score = p.get("safety_score")
@@ -886,7 +955,7 @@ def generate_analysis_pdf(record: dict, detector_info: dict | None = None) -> by
                 # Do not expose internal uncertainty state names in the report.
                 raw_risk = p.get("risk_level", "unknown")
                 if isinstance(raw_risk, str) and raw_risk.upper() in {"INSUFFICIENT_DATA", "INSUFFICIENT_EVIDENCE"}:
-                    risk_lvl = "Not confirmed"
+                    risk_lvl = "INCONCLUSIVE"
                 else:
                     risk_lvl = str(raw_risk).upper()
 
@@ -930,10 +999,10 @@ def generate_analysis_pdf(record: dict, detector_info: dict | None = None) -> by
                     raw_item_status = str(item.get("status", "unknown")).casefold()
                     item_st = "SAFE – PPE detected" if raw_item_status == "present" else (
                         "VIOLATION – PPE missing" if raw_item_status in {"missing", "explicitly_missing"}
-                        else "Status not confirmed"
+                        else "INCONCLUSIVE – insufficient evidence"
                     )
                     w = item.get("weight", 1.0)
-                    reason = item.get("reason", "—") if item_st != "Status not confirmed" else "Status not confirmed from this image."
+                    reason = item.get("reason", "Insufficient visual evidence to classify this item.")
                     pos_ev = item.get("positive_evidence", [])
                     neg_ev = item.get("negative_evidence", [])
                     ev_notes = []
@@ -1009,7 +1078,7 @@ def generate_analysis_pdf(record: dict, detector_info: dict | None = None) -> by
     # 7. CONCLUSION & LIMITATIONS
     # ==========================================
     story.append(KeepTogether([
-        Paragraph("6. Summary Findings & Technical Limitations", section_heading_style),
+        Paragraph("7. Summary Findings & Technical Limitations", section_heading_style),
         Paragraph(
             f"<b>Summary:</b> Analysis <code>{analysis_id}</code> was processed with status <b>{status.upper()}</b>. "
             f"The YOLOv8 model registered <b>{len(detections)}</b> total detection(s). " +

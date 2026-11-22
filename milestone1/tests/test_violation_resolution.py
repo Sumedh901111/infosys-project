@@ -195,7 +195,11 @@ def test_authenticated_violation_routes_are_owner_scoped(monkeypatch, tmp_path):
     database.create_analysis(_analysis("api-analysis-b", "user-b", [
         {"person_id": "person-2", "item": "gloves", "class_name": "no_gloves", "confidence": 0.94},
     ]))
-    database.create_analysis(_analysis("api-analysis-c", "user-a", []))
+    video_record = _analysis("api-analysis-c", "user-a", [])
+    video_record["media_type"] = "video"
+    video_record["original_filename"] = "North site inspection, east access corridor, evening shift - full walkthrough.mp4"
+    video_record["stored_filename"] = "api-analysis-c.mp4"
+    database.create_analysis(video_record)
 
     from backend import main as api
 
@@ -244,9 +248,13 @@ def test_authenticated_violation_routes_are_owner_scoped(monkeypatch, tmp_path):
         assert [row["analysis_id"] for row in confirmed_rows] == ["api-analysis-a"]
         no_violation_rows = client.get("/api/results?violations=false", headers=headers_a).json()["items"]
         assert [row["analysis_id"] for row in no_violation_rows] == ["api-analysis-c"]
+        mixed_media = client.get("/api/results?status=completed", headers=headers_a).json()
+        assert {row["media_type"] for row in mixed_media["items"]} == {"image", "video"}
+        assert any("full walkthrough" in row["original_filename"] for row in mixed_media["items"])
         first_page = client.get("/api/results?limit=1&offset=0", headers=headers_a).json()
         second_page = client.get("/api/results?limit=1&offset=1", headers=headers_a).json()
         assert first_page["has_more"] is True
+        assert first_page["total_count"] == 2
         assert len(first_page["items"]) == len(second_page["items"]) == 1
         assert first_page["items"][0]["analysis_id"] != second_page["items"][0]["analysis_id"]
         assert client.get("/api/results?status=queued", headers=headers_a).status_code == 200
@@ -262,8 +270,11 @@ def test_dashboard_reports_and_analysis_detail_expose_resolution_workflow():
 
     assert 'href="/reports.html?violations=true"' in dashboard
     assert 'href="/reports.html?violations=true"' in analytics
-    assert dashboard.count('class="metric safety-kpi safety-kpi-link"') == 4
+    assert dashboard.count('class="metric safety-kpi safety-kpi-link"') == 6
     assert 'id="homeResolutionProgress"' in dashboard
+    assert 'id="homeNoViolation"' in dashboard
+    assert 'id="homeNeedsReview"' in dashboard
+    assert 'id="dashboardOutcomeChart"' in dashboard
     assert 'id="filterResolutionStatus"' in reports
     assert 'id="filterViolationCategory"' in reports
     assert 'id="resultsPrevious"' in reports
@@ -298,10 +309,18 @@ def test_analytics_chart_headings_have_consistent_contextual_icons():
 def test_reports_page_handles_initial_status_filters_without_user_facing_unknown_category():
     frontend = Path(__file__).resolve().parents[1] / "frontend"
     reports = (frontend / "reports.html").read_text(encoding="utf-8")
+    analytics = (frontend / "analytics.html").read_text(encoding="utf-8")
     app_script = (frontend / "app.js").read_text(encoding="utf-8")
     assert 'id="filterStatus"' in reports
     assert 'get("status")' in app_script
     assert 'get("violations")' in app_script
-    assert "PPE status is not confirmed in this analysis" in app_script
-    assert "No confirmed missing-PPE detections are saved for this analysis." in app_script
+    assert 'id="filterOutcome"' in reports
+    assert 'id="assessmentReviewModal"' in reports
+    assert 'id="metricNoViolation"' in analytics
+    assert 'id="metricNeedsReview"' in analytics
+    assert 'id="outcomeChart"' in analytics
+    assert "No confirmed violations. Assessment:" not in app_script
+    assert "SAFE · No Violation" in app_script
+    assert "Needs Review" in app_script
+    assert '<option value="no_violation">No Violation</option>' in reports
     assert "Insufficient evidence to confirm missing PPE" not in app_script

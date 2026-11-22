@@ -190,12 +190,43 @@ def test_firebase_web_config_is_served_from_environment(monkeypatch):
     assert response.headers["cache-control"] == "no-store"
 
 
-def test_firebase_web_config_fails_closed_when_unconfigured(monkeypatch):
-    from backend.main import app
+def test_firebase_web_config_uses_public_static_file_as_local_fallback(monkeypatch):
+    from backend import main
 
     for name in ("FIREBASE_WEB_API_KEY", "FIREBASE_AUTH_DOMAIN", "FIREBASE_PROJECT_ID"):
         monkeypatch.delenv(name, raising=False)
-    response = TestClient(app).get("/firebase-config.json")
+    response = TestClient(main.app).get("/firebase-config.json")
+    assert response.status_code == 200
+    config = response.json()
+    assert set(config) == {"apiKey", "authDomain", "projectId"}
+    assert all(config.values())
+    assert "private_key" not in config
+    assert response.headers["cache-control"] == "no-store"
+
+
+def test_login_page_can_fetch_configuration_from_existing_endpoint(monkeypatch):
+    from backend import main
+
+    for name in ("FIREBASE_WEB_API_KEY", "FIREBASE_AUTH_DOMAIN", "FIREBASE_PROJECT_ID"):
+        monkeypatch.delenv(name, raising=False)
+    with TestClient(main.app) as client:
+        login = client.get("/login")
+        config = client.get("/firebase-config.json")
+    assert login.status_code == config.status_code == 200
+    assert 'firebase.initializeApp({' in login.text
+    assert 'fetch("/firebase-config.json")' in login.text
+    assert config.json()["projectId"]
+
+
+def test_firebase_web_config_fails_closed_when_unconfigured(monkeypatch, tmp_path):
+    from backend import main
+    from fastapi.testclient import TestClient
+    from pathlib import Path
+
+    for name in ("FIREBASE_WEB_API_KEY", "FIREBASE_AUTH_DOMAIN", "FIREBASE_PROJECT_ID"):
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setattr(main, "FRONTEND_DIR", Path(tmp_path))
+    response = TestClient(main.app).get("/firebase-config.json")
     assert response.status_code == 503
 
 

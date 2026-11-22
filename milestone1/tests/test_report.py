@@ -138,6 +138,61 @@ def test_report_with_safety_assessment():
     assert response.status_code == 200
     assert response.headers["content-type"] == "application/pdf"
     assert response.content.startswith(b"%PDF-")
+    with __import__("fitz").open(stream=response.content, filetype="pdf") as document:
+        report_text = "\n".join(page.get_text() for page in document)
+    assert "NO VIOLATION" in report_text
+    assert "ALL REQUIRED PPE VERIFIED PRESENT" in report_text
+
+
+def test_report_download_contains_saved_original_annotated_media_and_decision(monkeypatch, tmp_path):
+    from PIL import Image as PILImage
+    from backend import main
+    from backend.services import report_generator
+
+    analysis_id = f"images-in-report-{uuid4().hex}"
+    uploads = tmp_path / "uploads"
+    annotated = tmp_path / "annotated"
+    uploads.mkdir()
+    annotated.mkdir()
+    original_name = f"{analysis_id}.jpg"
+    annotated_name = f"{analysis_id}-annotated.jpg"
+    PILImage.new("RGB", (80, 50), "#2255aa").save(uploads / original_name)
+    PILImage.new("RGB", (80, 50), "#22aa88").save(annotated / annotated_name)
+    monkeypatch.setattr(main, "MEDIA_UPLOAD_DIR", uploads)
+    monkeypatch.setattr(main, "ANNOTATED_DIR", annotated)
+    monkeypatch.setattr(report_generator, "MEDIA_UPLOAD_DIR", uploads)
+    monkeypatch.setattr(report_generator, "ANNOTATED_DIR", annotated)
+    create_analysis({
+        "analysis_id": analysis_id,
+        "original_filename": "site-check.jpg",
+        "stored_filename": original_name,
+        "annotated_filename": annotated_name,
+        "media_type": "image",
+        "size_bytes": 500,
+        "status": "completed",
+        "owner_uid": "admin-uid",
+        "safety_assessment": {
+            "rules_configured": True,
+            "configured_required_items": ["helmet"],
+            "person_assessments": [{"person_id": "person-1", "configured_items": ["helmet"], "assessed_items": [{"item": "helmet", "status": "missing"}]}],
+            "violation_details": [{"person_id": "person-1", "item": "helmet", "description": "Missing Helmet"}],
+        },
+    })
+
+    assert client.get(f"/api/results/{analysis_id}/original").status_code == 200
+    annotated_response = client.get(f"/api/results/{analysis_id}/annotated?download=true")
+    assert annotated_response.status_code == 200
+    assert annotated_response.headers["content-type"] == "image/jpeg"
+
+    response = client.get(f"/api/analyses/{analysis_id}/report.pdf")
+    assert response.status_code == 200
+    with __import__("fitz").open(stream=response.content, filetype="pdf") as document:
+        report_text = "\n".join(page.get_text() for page in document)
+        embedded_images = sum(len(page.get_images(full=True)) for page in document)
+    assert "CONFIRMED VIOLATION" in report_text
+    assert "Missing Helmet" in report_text
+    assert "Final decision time" in report_text
+    assert embedded_images >= 2
 
 
 def test_existing_endpoints_unbroken():

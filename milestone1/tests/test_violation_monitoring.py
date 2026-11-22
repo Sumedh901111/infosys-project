@@ -187,7 +187,12 @@ def test_violation_monitoring_metrics_computations(test_db):
     assert metrics["resolved_violations"] == 1
     assert metrics["resolution_rate"] == 33.3
     assert metrics["corrective_action_stats"]["recorded_count"] == 1
-    assert len(metrics["by_category"]) == 3
+    assert {row["item"] for row in metrics["by_category"]} == {
+        "helmet", "vest", "gloves", "boots", "goggles"
+    }
+    assert {row["item"]: row["count"] for row in metrics["by_category"]} == {
+        "helmet": 1, "vest": 1, "gloves": 1, "boots": 0, "goggles": 0
+    }
     assert len(metrics["by_location"]) == 2
     assert "Zone A - Framing" in [l["location"] for l in metrics["by_location"]]
 
@@ -366,6 +371,9 @@ def test_violations_html_and_app_navigation():
     assert 'id="violationReviewModal"' in violations_html
     assert 'id="violationExportModal"' in violations_html
     assert 'id="violationMediaModal"' in violations_html
+    for status in ("all", "pending", "reviewed", "resolved"):
+        assert f'data-violation-status="{status}"' in violations_html
+    assert 'id="violationsTablePanel"' in violations_html
 
     # Check app.js navigation
     assert 'key: "violations"' in app_js
@@ -373,3 +381,8 @@ def test_violations_html_and_app_navigation():
     assert 'href: "/violations"' in app_js
     assert 'initViolationMonitoringPage' in app_js
     assert 'if (pageName === "violations") initViolationMonitoringPage();' in app_js
+    assert "function applyKpiStatus(status)" in app_js
+    assert 'tablePanel?.scrollIntoView({ behavior: "smooth"' in app_js
+    assert 'makeElement("span", "thumb-video-label", "▶ Video")' in app_js
+    reports_html = (frontend / "reports.html").read_text(encoding="utf-8")
+    assert '<option value="vest">Missing Safety Vest</option>' in reports_html

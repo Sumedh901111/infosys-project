@@ -348,13 +348,7 @@ def evaluate_safety(detections: list[dict], media_type: str | dict = "image", co
 
         if not meets_confidence:
             selected["associated"][item_name]["below_threshold"].append(evidence)
-            if evidence_type == "present":
-                # A valid, uniquely associated positive detection is enough to
-                # mark PPE present. The confirmation threshold must not turn a
-                # visible item into an absence finding.
-                selected["associated"][item_name]["present"].append(evidence)
-                selected["observed_ppe"].setdefault(item_name, []).append(evidence)
-            else:
+            if evidence_type == "missing":
                 selected["associated"][item_name]["below_threshold_missing"].append(evidence)
             continue
 
@@ -396,17 +390,18 @@ def evaluate_safety(detections: list[dict], media_type: str | dict = "image", co
                 # Explicit, uniquely associated negative detections confirm a
                 # violation for any supported PPE category, including items
                 # outside the configured score formula.
-                result["violation_details"].extend(
-                    {
-                        "person_id": person["person_id"],
-                        "item": item,
-                        "class_name": ev["class_name"],
-                        "confidence": ev["confidence"],
-                        "bbox_xyxy": ev["bbox_xyxy"],
-                        "frame_index": ev.get("frame_index"),
-                    }
-                    for ev in signals["missing"]
-                )
+                if item in config["required_items"]:
+                    result["violation_details"].extend(
+                        {
+                            "person_id": person["person_id"],
+                            "item": item,
+                            "class_name": ev["class_name"],
+                            "confidence": ev["confidence"],
+                            "bbox_xyxy": ev["bbox_xyxy"],
+                            "frame_index": ev.get("frame_index"),
+                        }
+                        for ev in signals["missing"]
+                    )
             elif has_ambig:
                 item_status = InsufficientEvidenceState("ambiguous_association")
                 reason = "A PPE detection overlaps multiple people and could not be unambiguously attributed to this person."

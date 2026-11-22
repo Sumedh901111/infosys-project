@@ -541,12 +541,12 @@ function initHomePage() {
     window.addEventListener("vigilantai-violation-resolution-updated", loadDashboardMetrics);
     window.addEventListener("focus", loadDashboardMetrics);
     window.addEventListener("storage", (event) => {
-        if (event.key === "vigilantai-violation-resolution-updated") loadDashboardMetrics();
+        if (["vigilantai-violation-resolution-updated", "vigilantai-analysis-updated"].includes(event.key)) loadDashboardMetrics();
     });
     if ("BroadcastChannel" in window) {
         const resolutionChannel = new BroadcastChannel("vigilantai-analytics");
         resolutionChannel.addEventListener("message", (event) => {
-            if (event.data?.type === "violation-resolution-updated") loadDashboardMetrics();
+            if (["violation-resolution-updated", "analysis-saved"].includes(event.data?.type)) loadDashboardMetrics();
         });
     }
     if (!tableBody || !emptyState) return;
@@ -701,6 +701,8 @@ async function loadDashboardMetrics() {
     const values = {
         homeAnalyses: analytics?.completed_analyses,
         homeViolations: analytics?.confirmed_violation_count,
+        homeNoViolation: analytics?.no_violation_analysis_count,
+        homeNeedsReview: analytics?.needs_review_analysis_count,
         homePendingViolations: analytics?.pending_violation_count === undefined
             ? "Unavailable pending resolution"
             : `${analytics.pending_violation_count} pending resolution`,
@@ -741,8 +743,8 @@ const dashboardChartInstances = new Map();
 
 function renderDashboardCharts(analytics) {
     const chartNotice = document.getElementById("dashboardChartNotice");
-    const palette = ["#2563eb", "#0f9d8a", "#f59e0b", "#8b5cf6", "#e84a72"];
-    const categoryColors = { helmet: "#2563eb", vest: "#0f9d8a", gloves: "#f59e0b", boots: "#8b5cf6", goggles: "#e84a72" };
+    const palette = ["#245ea8", "#087f8c", "#20856a", "#6d5bd0", "#37a0bc"];
+    const categoryColors = { helmet: "#245ea8", vest: "#087f8c", gloves: "#20856a", boots: "#6d5bd0", goggles: "#37a0bc" };
     const colorForCategory = (label, index) => {
         const category = String(label || "").toLowerCase().replace(/^missing\s+/, "").replace(/^safety\s+/, "");
         return categoryColors[category] || palette[index % palette.length];
@@ -769,6 +771,19 @@ function renderDashboardCharts(analytics) {
             empty: analytics.assessed_analyses_count > 0
                 ? "No confirmed PPE violations in saved assessments."
                 : "No saved safety assessments are available.",
+        },
+        {
+            key: "Outcome",
+            rows: (analytics.assessment_outcome_distribution || []).map((row) => ({
+                label: ({ confirmed_violation: "Confirmed Violation", no_violation: "No Violation", needs_review: "Needs Review" })[row.outcome] || row.outcome,
+                count: row.count,
+                outcome: row.outcome,
+            })),
+            type: "doughnut",
+            color: ["#c74352", "#20856a", "#d28a18"],
+            label: "Completed assessments",
+            context: `${analytics.completed_analyses || 0} completed analyses · Needs Review is excluded from both final outcomes`,
+            empty: "No completed assessment outcomes yet.",
         },
         {
             key: "History",
@@ -809,14 +824,17 @@ function renderDashboardCharts(analytics) {
         empty.hidden = true;
         canvas.hidden = false;
         const isLine = spec.type === "line";
-        const color = spec.key === "History" ? [spec.color] : rows.map((row, index) => colorForCategory(row.label, index));
+        const isDonut = spec.type === "doughnut";
+        const color = spec.key === "History" ? [spec.color] : spec.key === "Outcome"
+            ? rows.map((row) => ({ "Confirmed Violation": "#c74352", "No Violation": "#20856a", "Needs Review": "#d28a18" })[row.label] || "#245ea8")
+            : rows.map((row, index) => colorForCategory(row.label, index));
         const dataset = {
             label: spec.label,
             data: rows.map((row) => row.count),
             backgroundColor: isLine ? "rgba(31, 100, 163, 0.12)" : color.length > 1 ? color : color[0],
             borderColor: isLine ? "#1f64a3" : color.length > 1 ? "#ffffff" : color[0],
             borderWidth: color.length > 1 ? 1 : 2,
-            borderRadius: isLine ? 0 : 6,
+            borderRadius: isLine || isDonut ? 0 : 6,
             hoverBorderWidth: 2,
         };
         if (isLine) {
@@ -834,20 +852,24 @@ function renderDashboardCharts(analytics) {
             options: {
                 responsive: true,
                 maintainAspectRatio: false,
-                onHover: (event, elements) => { if (event.native) event.native.target.style.cursor = spec.key === "Violation" && elements.length ? "pointer" : "default"; },
+                onHover: (event, elements) => { if (event.native) event.native.target.style.cursor = ["Violation", "Outcome"].includes(spec.key) && elements.length ? "pointer" : "default"; },
                 onClick: (_event, elements) => {
-                    if (spec.key !== "Violation" || !elements.length) return;
+                    if (!elements.length) return;
                     const row = rows[elements[0].index];
-                    const category = String(row.label || "").toLowerCase().replace(/^missing\s+/, "");
-                    if (["helmet", "vest", "gloves", "goggles", "boots"].includes(category)) {
-                        window.location.href = `/reports.html?violations=true&violation_category=${encodeURIComponent(category)}`;
+                    if (spec.key === "Outcome" && row.outcome) {
+                        window.location.href = `/reports.html?outcome=${encodeURIComponent(row.outcome)}`;
+                    } else if (spec.key === "Violation") {
+                        const category = String(row.label || "").toLowerCase().replace(/^missing\s+/, "");
+                        if (["helmet", "vest", "gloves", "goggles", "boots"].includes(category)) {
+                            window.location.href = `/reports.html?violations=true&violation_category=${encodeURIComponent(category)}`;
+                        }
                     }
                 },
                 plugins: {
-                    legend: { display: false },
+                    legend: { display: isDonut, position: "bottom" },
                     tooltip: { callbacks: { label: (item) => `${item.dataset.label}: ${item.parsed.y ?? item.parsed}` } },
                 },
-                scales: {
+                scales: isDonut ? undefined : {
                     x: { ticks: { color: "#53657c", maxRotation: 0, autoSkip: true, font: { size: 12 } }, grid: { display: false } },
                     y: { beginAtZero: true, ticks: { color: "#53657c", precision: 0, font: { size: 12 } }, grid: { color: "rgba(101, 117, 139, 0.14)" } },
                 },
@@ -1193,6 +1215,7 @@ async function initResultsPage() {
     const violationFilter = document.getElementById("filterViolations");
     const resolutionFilter = document.getElementById("filterResolutionStatus");
     const categoryFilter = document.getElementById("filterViolationCategory");
+    const outcomeFilter = document.getElementById("filterOutcome");
     const fromFilter = document.getElementById("filterFrom");
     const toFilter = document.getElementById("filterTo");
     const refreshButton = document.getElementById("refreshResults");
@@ -1215,6 +1238,8 @@ async function initResultsPage() {
     if (["pending", "reviewed", "resolved"].includes(initialResolutionStatus) && resolutionFilter) resolutionFilter.value = initialResolutionStatus;
     const initialViolationCategory = initialFilters.get("violation_category");
     if (["helmet", "vest", "gloves", "goggles", "boots"].includes(initialViolationCategory) && categoryFilter) categoryFilter.value = initialViolationCategory;
+    const initialOutcome = initialFilters.get("outcome");
+    if (["confirmed_violation", "no_violation", "needs_review"].includes(initialOutcome) && outcomeFilter) outcomeFilter.value = initialOutcome;
 
     async function load() {
         const activeRequest = ++requestVersion;
@@ -1224,6 +1249,7 @@ async function initResultsPage() {
         if (violationFilter.value) query.set("violations", violationFilter.value);
         if (resolutionFilter?.value) query.set("resolution_status", resolutionFilter.value);
         if (categoryFilter?.value) query.set("violation_category", categoryFilter.value);
+        if (outcomeFilter?.value) query.set("outcome", outcomeFilter.value);
         if (fromFilter.value) query.set("date_from", fromFilter.value);
         if (toFilter.value) query.set("date_to", toFilter.value);
         if (pageStatus) pageStatus.textContent = "Loading saved analyses…";
@@ -1236,6 +1262,37 @@ async function initResultsPage() {
             const { items, has_more: hasMore } = await requestJson(`/api/results?${query}`, { timeoutMs: 20000 });
             if (activeRequest !== requestVersion) return;
             const annotatedMedia = [];
+            const originalMedia = [];
+            const needsReviewSection = document.getElementById("needsReviewSection");
+            const needsReviewRecords = items.filter((record) => record.status === "completed" && record.outcome === "needs_review");
+            if (needsReviewSection) {
+                needsReviewSection.hidden = !needsReviewRecords.length;
+                const reviewList = document.createElement("div");
+                reviewList.className = "needs-review-list";
+                needsReviewRecords.forEach((record) => {
+                    const card = makeElement("article", "needs-review-card");
+                    const link = makeElement("a", "text-link", `${record.original_filename || "Saved analysis"} · ${formatDate(record.created_at)}`);
+                    link.href = `/analysis-detail?id=${encodeURIComponent(record.analysis_id)}`;
+                    const preview = record.media_type === "video" ? makeElement("video", "needs-review-preview") : makeElement("img", "needs-review-preview");
+                    if (record.media_type === "video") { preview.controls = true; preview.preload = "metadata"; preview.playsInline = true; }
+                    else { preview.alt = `Original image for ${record.original_filename || "assessment needing review"}`; preview.loading = "lazy"; }
+                    originalMedia.push({ element: preview, url: `/api/results/${encodeURIComponent(record.analysis_id)}/original`, downloadButton: null, filename: record.original_filename || "original-media" });
+                    card.append(link, preview, makeElement("p", "muted-copy", reviewReason(record)));
+                    if (record.can_review) {
+                        const review = makeElement("button", "button button-primary button-small", "Review assessment");
+                        review.type = "button";
+                        review.addEventListener("click", () => openAssessmentReview(record));
+                        card.append(review);
+                    }
+                    reviewList.append(card);
+                });
+                needsReviewSection.replaceChildren(
+                    makeElement("p", "kicker", "SEPARATE REVIEW QUEUE"),
+                    makeElement("h2", "", "Needs Review"),
+                    makeElement("p", "", "These assessments are excluded from both final outcomes until an authorized reviewer records a decision."),
+                    reviewList,
+                );
+            }
             tableBody.replaceChildren(...items.map((record) => {
                 const row = document.createElement("tr");
                 row.append(
@@ -1284,6 +1341,11 @@ async function initResultsPage() {
                     }
                 }
                 row.append(detectionCell);
+                const outcomeCell = makeElement("td", "assessment-outcome-cell");
+                const outcome = record.outcome || "needs_review";
+                const outcomeLabels = { confirmed_violation: "Confirmed Violation", no_violation: "No Violation", needs_review: "Needs Review" };
+                outcomeCell.append(makeElement("span", `assessment-outcome-tag outcome-${outcome}`, outcomeLabels[outcome] || "Needs Review"));
+                row.append(outcomeCell);
 
                 const violationCell = makeElement("td", "report-violations-cell");
                 const violationDetails = Array.isArray(record.safety_assessment?.violation_details)
@@ -1300,24 +1362,23 @@ async function initResultsPage() {
                     if (!uniqueViolations.has(key)) uniqueViolations.set(key, violation);
                 });
                 if (!uniqueViolations.size) {
-                    const assessmentStatus = record.safety_assessment?.status;
                     if (record.status !== "completed" || !record.safety_assessment) {
                         violationCell.textContent = "Assessment unavailable";
-                    } else if (assessmentStatus === "insufficient_data") {
-                        violationCell.textContent = "PPE status is not confirmed in this analysis";
-                    } else if (assessmentStatus === "not_available") {
-                        violationCell.textContent = "Safety assessment not available for this media";
+                    } else if (record.outcome === "no_violation") {
+                        violationCell.append(makeElement("strong", "assessment-compliant", "SAFE · No Violation"));
+                        violationCell.append(makeElement("p", "muted-copy", "All configured PPE items were positively verified for every assessed person."));
+                    } else if (record.outcome === "needs_review") {
+                        violationCell.append(makeElement("strong", "assessment-review-needed", "Needs Review"));
+                        violationCell.append(makeElement("p", "muted-copy", reviewReason(record)));
+                        if (record.can_review) {
+                            const reviewButton = makeElement("button", "button button-muted button-small", "Review");
+                            reviewButton.type = "button";
+                            reviewButton.addEventListener("click", () => openAssessmentReview(record));
+                            violationCell.append(reviewButton);
+                        }
                     } else {
-                        const people = Array.isArray(record.safety_assessment.person_assessments)
-                            ? record.safety_assessment.person_assessments
-                            : [];
-                        const reason = people.map((person) => {
-                            const states = (person.all_supported_items || person.assessed_items || []).map((item) => `${item.item}: ${item.status === "present" ? "SAFE" : ["missing", "explicitly_missing"].includes(item.status) ? "VIOLATION" : "Status not confirmed"}`);
-                            return `${person.person_id || "Person"} — ${states.join(", ") || person.status || "assessment unavailable"}`;
-                        }).join(" · ");
-                        violationCell.textContent = reason
-                            ? `No confirmed violations. Assessment: ${reason}`
-                            : "No confirmed missing-PPE evidence saved";
+                        violationCell.append(makeElement("strong", "assessment-violation", "Confirmed Violation"));
+                        violationCell.append(makeElement("p", "muted-copy", "Saved violation details are unavailable; open the analysis record."));
                     }
                 } else {
                     uniqueViolations.forEach((violation) => {
@@ -1336,6 +1397,18 @@ async function initResultsPage() {
                     violationCell.append(manageLink);
                 }
                 row.append(violationCell);
+
+                const originalCell = makeElement("td", "annotated-cell original-media-cell");
+                const originalUrl = `/api/results/${encodeURIComponent(record.analysis_id)}/original`;
+                const originalElement = record.media_type === "video" ? makeElement("video", "annotated-thumb") : makeElement("img", "annotated-thumb");
+                if (record.media_type === "video") { originalElement.controls = true; originalElement.preload = "metadata"; originalElement.playsInline = true; }
+                else { originalElement.alt = `Original media for ${record.original_filename}`; originalElement.loading = "lazy"; }
+                originalCell.append(originalElement);
+                const originalDownload = makeElement("button", "button button-muted button-small", "Download original");
+                originalDownload.type = "button"; originalDownload.disabled = true;
+                originalCell.append(originalDownload);
+                originalMedia.push({ element: originalElement, url: originalUrl, downloadButton: originalDownload, filename: record.original_filename || "original-media" });
+                row.append(originalCell);
 
                 const annotatedCell = makeElement("td", "annotated-cell");
                 if (record.annotated_filename) {
@@ -1395,6 +1468,13 @@ async function initResultsPage() {
                 return row;
             }));
             revokeDetachedMediaUrls();
+            originalMedia.forEach(({ element, url, downloadButton, filename }) => {
+                loadAuthenticatedMedia(element, url).then(() => {
+                    if (!downloadButton) return;
+                    downloadButton.disabled = false;
+                    downloadButton.addEventListener("click", () => downloadAuthenticatedMedia(element, filename));
+                }).catch(() => element.replaceWith(makeElement("span", "muted-copy", "Original media unavailable")));
+            });
             annotatedMedia.forEach(({ element, url, link, downloadButton, filename }) => {
                 loadAuthenticatedMedia(element, url)
                     .then((objectUrl) => {
@@ -1443,7 +1523,7 @@ async function initResultsPage() {
         }
     }
 
-    const filters = [statusFilter, mediaFilter, violationFilter, resolutionFilter, categoryFilter, fromFilter, toFilter];
+    const filters = [statusFilter, mediaFilter, violationFilter, resolutionFilter, categoryFilter, outcomeFilter, fromFilter, toFilter];
     filters.forEach((filter) => filter?.addEventListener("change", () => {
         currentOffset = 0;
         load();
@@ -1458,15 +1538,110 @@ async function initResultsPage() {
     });
     refreshButton.addEventListener("click", load);
     retryButton?.addEventListener("click", load);
+    document.querySelectorAll("[data-report-outcome]").forEach((card) => card.addEventListener("click", () => {
+        if (outcomeFilter) outcomeFilter.value = card.dataset.reportOutcome || "";
+        currentOffset = 0;
+        outcomeFilter?.scrollIntoView({ behavior: "smooth", block: "center" });
+        load();
+    }));
+    const summaryCountTargets = {
+        confirmed_violation: "reportConfirmedCount", no_violation: "reportCompliantCount", needs_review: "reportReviewCount",
+    };
+    async function loadOutcomeCounts() {
+        try {
+            const data = await requestJson("/api/analytics");
+            const counts = data.assessment_outcome_distribution || [];
+            Object.entries(summaryCountTargets).forEach(([outcome, id]) => {
+                const row = counts.find((item) => item.outcome === outcome);
+                const target = document.getElementById(id);
+                if (target) target.textContent = Number(row?.count || 0).toLocaleString();
+            });
+        } catch {
+            Object.values(summaryCountTargets).forEach((id) => { const node = document.getElementById(id); if (node) node.textContent = "Unavailable"; });
+        }
+    }
+    function reviewReason(record) {
+        const assessment = record.safety_assessment || {};
+        const people = Array.isArray(assessment.person_assessments) ? assessment.person_assessments : [];
+        if (!people.length) return assessment.message || "No person-level assessment evidence was available.";
+        return people.map((person) => {
+            const items = person.all_supported_items || person.assessed_items || [];
+            const summary = items.map((item) => `${item.item}: ${item.status || "unknown"}${item.reason ? ` (${item.reason})` : ""}`).join(", ");
+            return `${person.person_id || "Person"}: ${summary || person.reason || "incomplete PPE evidence"}`;
+        }).join(" · ");
+    }
+    let activeReviewRecord = null;
+    const reviewDialog = document.getElementById("assessmentReviewModal");
+    const reviewForm = document.getElementById("assessmentReviewForm");
+    function setReviewFields() {
+        const confirming = document.getElementById("assessmentReviewDecision").value === "confirmed_violation";
+        document.getElementById("assessmentReviewViolationFields").hidden = !confirming;
+        document.getElementById("assessmentReviewPerson").required = confirming;
+        document.getElementById("assessmentReviewItem").required = confirming;
+    }
+    async function openAssessmentReview(record) {
+        activeReviewRecord = record;
+        const notice = document.getElementById("assessmentReviewNotice");
+        notice.hidden = true;
+        document.getElementById("assessmentReviewMediaName").textContent = `${record.original_filename || "Saved analysis"} · ${formatDate(record.created_at)}`;
+        const evidence = document.getElementById("assessmentReviewEvidence");
+        evidence.replaceChildren(makeElement("p", "", reviewReason(record)));
+        const people = record.safety_assessment?.person_assessments || [];
+        const personSelect = document.getElementById("assessmentReviewPerson");
+        personSelect.replaceChildren(...people.map((person) => new Option(person.person_id || "Person", person.person_id || "")));
+        const itemSelect = document.getElementById("assessmentReviewItem");
+        const itemLabels = { helmet: "Helmet", vest: "Safety Vest", gloves: "Gloves", boots: "Boots", goggles: "Goggles" };
+        const updateReviewItems = () => {
+            const person = people.find((entry) => String(entry.person_id) === personSelect.value);
+            const required = person?.configured_items || record.safety_assessment?.configured_required_items || record.safety_assessment?.required_items || Object.keys(itemLabels);
+            itemSelect.replaceChildren(...required.filter((item) => itemLabels[item]).map((item) => new Option(itemLabels[item], item)));
+        };
+        personSelect.onchange = updateReviewItems;
+        updateReviewItems();
+        const historyTarget = document.getElementById("assessmentReviewHistory");
+        historyTarget.replaceChildren(makeElement("p", "muted-copy", "Loading review history…"));
+        reviewDialog.showModal();
+        try {
+            const { reviews = [] } = await requestJson(`/api/results/${encodeURIComponent(record.analysis_id)}/review-history`);
+            historyTarget.replaceChildren(makeElement("h3", "", "Review history"), ...(reviews.length ? reviews.map((entry) => makeElement("p", "", `${entry.decision} · ${formatDate(entry.changed_at)} · ${entry.changed_by}${entry.person_id ? ` · ${entry.person_id} / ${entry.item || ""}` : ""} · ${entry.notes}`)) : [makeElement("p", "muted-copy", "No review decisions recorded yet.")]));
+        } catch (error) { historyTarget.replaceChildren(makeElement("p", "notice error", error.message)); }
+    }
+    document.getElementById("assessmentReviewDecision")?.addEventListener("change", setReviewFields);
+    ["closeAssessmentReview", "cancelAssessmentReview"].forEach((id) => document.getElementById(id)?.addEventListener("click", () => reviewDialog?.close()));
+    reviewForm?.addEventListener("submit", async (event) => {
+        event.preventDefault();
+        if (!activeReviewRecord) return;
+        const submit = document.getElementById("saveAssessmentReview");
+        const decision = document.getElementById("assessmentReviewDecision").value;
+        submit.disabled = true;
+        try {
+            await requestJson(`/api/results/${encodeURIComponent(activeReviewRecord.analysis_id)}/review`, {
+                method: "POST", headers: { "Content-Type": "application/json" },
+                body: JSON.stringify({ decision, notes: document.getElementById("assessmentReviewNotes").value.trim(), person_id: decision === "confirmed_violation" ? document.getElementById("assessmentReviewPerson").value : null, item: decision === "confirmed_violation" ? document.getElementById("assessmentReviewItem").value : null }),
+            });
+            reviewDialog.close();
+            broadcastViolationResolutionChanged();
+            await Promise.all([load(), loadOutcomeCounts()]);
+        } catch (error) {
+            const notice = document.getElementById("assessmentReviewNotice"); notice.textContent = error.message; notice.hidden = false;
+        } finally { submit.disabled = false; }
+    });
+    loadOutcomeCounts();
     window.addEventListener("vigilantai-violation-resolution-updated", load);
     if ("BroadcastChannel" in window) {
         const resolutionChannel = new BroadcastChannel("vigilantai-analytics");
         resolutionChannel.addEventListener("message", (event) => {
-            if (event.data?.type === "violation-resolution-updated") load();
+            if (["violation-resolution-updated", "analysis-saved"].includes(event.data?.type)) {
+                load();
+                loadOutcomeCounts();
+            }
         });
     }
     window.addEventListener("storage", (event) => {
-        if (event.key === "vigilantai-violation-resolution-updated") load();
+        if (["vigilantai-violation-resolution-updated", "vigilantai-analysis-updated"].includes(event.key)) {
+            load();
+            loadOutcomeCounts();
+        }
     });
     await load();
 }
@@ -1483,6 +1658,520 @@ function broadcastViolationResolutionChanged() {
     } catch {
         // The current view is already updated; browser storage can be unavailable.
     }
+}
+
+async function initRowReportsPage() {
+    const list = document.getElementById("resultsList");
+    if (!list) return;
+    const filters = {
+        status: document.getElementById("filterStatus"), outcome: document.getElementById("filterOutcome"),
+        media: document.getElementById("filterMedia"), resolution: document.getElementById("filterResolutionStatus"),
+        category: document.getElementById("filterViolationCategory"), violations: document.getElementById("filterViolations"),
+        from: document.getElementById("filterFrom"), to: document.getElementById("filterTo"),
+    };
+    const pageSize = 40;
+    const outcomeNames = { needs_review: "Needs Review", confirmed_violation: "Confirmed Violation", no_violation: "No Violation" };
+    const itemNames = { helmet: "Helmet", vest: "Safety Vest", gloves: "Gloves", boots: "Boots", goggles: "Goggles" };
+    const sections = {
+        needs_review: { body: document.getElementById("needsReviewRows"), section: document.getElementById("needsReviewSection"), count: document.getElementById("needsReviewCount") },
+        confirmed_violation: { body: document.getElementById("confirmedReportsRows"), section: document.getElementById("confirmedReportsSection"), count: document.getElementById("confirmedReportsCount") },
+        no_violation: { body: document.getElementById("noViolationRows"), section: document.getElementById("noViolationSection"), count: document.getElementById("noViolationCount") },
+    };
+    const previousButton = document.getElementById("resultsPrevious");
+    const nextButton = document.getElementById("resultsNext");
+    const pageStatus = document.getElementById("resultsPageStatus");
+    const summaryButton = document.getElementById("downloadSummaryReport");
+    const emptyState = document.getElementById("resultsEmpty");
+    const dialog = document.getElementById("assessmentReviewModal");
+    const notice = document.getElementById("assessmentReviewNotice");
+    let offset = 0;
+    let activeRecord = null;
+    let pendingDecision = null;
+    const objectUrls = new Set();
+    summaryButton?.addEventListener("click", () => downloadWorkplaceSummaryPdf(summaryButton));
+
+    const initial = new URLSearchParams(window.location.search);
+    for (const [key, element] of Object.entries(filters)) {
+        const queryKey = ({ media: "media_type", resolution: "resolution_status", category: "violation_category", from: "date_from", to: "date_to" })[key] || key;
+        const value = initial.get(queryKey);
+        if (value && [...element.options].some((option) => option.value === value)) element.value = value;
+    }
+    const revokeMediaUrls = () => { objectUrls.forEach((url) => URL.revokeObjectURL(url)); objectUrls.clear(); };
+    const addMediaPreview = async (record, cell) => {
+        const filename = record.annotated_filename;
+        if (!filename) { cell.append(makeElement("span", "muted-copy", "Unavailable")); return; }
+        const video = record.media_type === "video";
+        const media = makeElement(video ? "video" : "img", "report-table-preview");
+        if (video) { media.controls = true; media.preload = "metadata"; media.playsInline = true; }
+        else { media.alt = `Annotated preview for ${record.original_filename || "saved report"}`; media.loading = "lazy"; }
+        cell.append(media);
+        const url = `/api/results/${encodeURIComponent(record.analysis_id)}/annotated`;
+        try {
+            const blob = await fetchAuthenticatedBlob(url);
+            const objectUrl = URL.createObjectURL(blob);
+            objectUrls.add(objectUrl);
+            media.src = objectUrl;
+            if (video) media.load();
+        } catch { media.remove(); cell.append(makeElement("span", "muted-copy", "Unavailable")); }
+    };
+    const makeAction = (label, handler, className = "button button-muted button-small") => {
+        const button = makeElement("button", className, label);
+        button.type = "button";
+        button.addEventListener("click", handler);
+        return button;
+    };
+    const downloadMedia = async (record, kind, button) => {
+        const url = `/api/results/${encodeURIComponent(record.analysis_id)}/${kind}`;
+        const storedName = kind === "annotated" ? record.annotated_filename : record.original_filename;
+        if (kind === "annotated" && !record.annotated_filename) return;
+        button.disabled = true;
+        try {
+            const blob = await fetchAuthenticatedBlob(url);
+            const objectUrl = URL.createObjectURL(blob);
+            objectUrls.add(objectUrl);
+            const anchor = document.createElement("a");
+            anchor.href = objectUrl;
+            anchor.download = storedName || `vigilantai-${kind}`;
+            anchor.hidden = true;
+            document.body.append(anchor);
+            anchor.click();
+            anchor.remove();
+        } catch (error) {
+            const resultNotice = document.getElementById("resultsNotice");
+            if (resultNotice) { resultNotice.textContent = error.message || `Could not download ${kind} media.`; resultNotice.hidden = false; }
+        } finally { button.disabled = false; }
+    };
+    const missingSummary = (record, outcome) => {
+        if (outcome === "no_violation") return makeElement("span", "report-none-found", "None");
+        const violations = record.safety_assessment?.violation_details || [];
+        if (outcome === "confirmed_violation") {
+            const categories = [...new Set(violations.map((entry) => String(entry.item || "").toLowerCase()).filter((item) => itemNames[item]))];
+            if (!categories.length) return makeElement("span", "muted-copy", "Confirmed violation recorded");
+            const wrap = makeElement("div", "report-category-chips");
+            categories.forEach((item) => wrap.append(makeElement("span", "report-category-chip", `Missing ${itemNames[item]}`)));
+            return wrap;
+        }
+        const people = record.safety_assessment?.person_assessments || [];
+        if (!people.length) return makeElement("span", "muted-copy", "Evidence needs inspection");
+        const unknownByPerson = people.map((person) => {
+            const items = person.all_supported_items || person.assessed_items || [];
+            const uncertain = items.filter((entry) => entry.status !== "present" && entry.status !== "missing");
+            const shortItems = uncertain.map((entry) => itemNames[entry.item] || entry.item).filter(Boolean);
+            return shortItems.length ? `${person.person_id || "Person"}: ${shortItems.join(", ")}` : null;
+        }).filter(Boolean);
+        return makeElement("span", "muted-copy", unknownByPerson.join(" · ") || "Evidence needs inspection");
+    };
+    const openReview = async (record) => {
+        activeRecord = record;
+        pendingDecision = null;
+        document.getElementById("assessmentReviewMediaName").textContent = `${record.original_filename || "Saved analysis"} · ${formatDate(record.created_at)}`;
+        document.getElementById("assessmentReviewEvidence").replaceChildren(makeElement("p", "review-person-summary", record.safety_assessment?.person_assessments?.map((person) => {
+            const states = (person.all_supported_items || person.assessed_items || []).map((entry) => `${itemNames[entry.item] || entry.item}: ${entry.status === "present" ? "Present" : "Needs review"}`);
+            return `${person.person_id || "Person"} · ${states.join(" · ")}`;
+        }).join(" | ") || "Review the saved media and available PPE evidence."));
+        const people = record.safety_assessment?.person_assessments || [];
+        const personSelect = document.getElementById("assessmentReviewPerson");
+        personSelect.replaceChildren(...people.map((person) => new Option(person.person_id || "Person", person.person_id || "")));
+        const itemSelect = document.getElementById("assessmentReviewItem");
+        const updateItems = () => {
+            const person = people.find((entry) => String(entry.person_id) === personSelect.value);
+            const required = person?.configured_items || record.safety_assessment?.configured_required_items || record.safety_assessment?.required_items || Object.keys(itemNames);
+            itemSelect.replaceChildren(...required.filter((item) => itemNames[item]).map((item) => new Option(itemNames[item], item)));
+        };
+        personSelect.onchange = updateItems;
+        updateItems();
+        document.getElementById("assessmentReviewViolationFields").hidden = true;
+        document.getElementById("assessmentReviewNotesLabel").hidden = true;
+        document.getElementById("assessmentReviewNotes").value = "";
+        document.getElementById("confirmViolationReview").hidden = false;
+        document.getElementById("markNoViolationReview").hidden = false;
+        document.getElementById("saveAssessmentReview").hidden = true;
+        notice.hidden = true;
+        dialog.showModal();
+        const history = document.getElementById("assessmentReviewHistory");
+        try {
+            const { reviews = [] } = await requestJson(`/api/results/${encodeURIComponent(record.analysis_id)}/review-history`);
+            history.replaceChildren(makeElement("h3", "", "Review history"), ...(reviews.length ? reviews.map((entry) => makeElement("p", "", `${outcomeNames[entry.decision] || "Review"} · ${formatDate(entry.changed_at)} · ${entry.notes}`)) : [makeElement("p", "muted-copy", "No review decisions yet.")]));
+        } catch (error) { history.replaceChildren(makeElement("p", "notice error", error.message)); }
+    };
+    const saveReview = async (decision) => {
+        const notes = document.getElementById("assessmentReviewNotes").value.trim();
+        if (!notes) { notice.textContent = "Add a short review note before saving."; notice.hidden = false; return; }
+        const saveButton = document.getElementById("saveAssessmentReview");
+        saveButton.disabled = true;
+        try {
+            await requestJson(`/api/results/${encodeURIComponent(activeRecord.analysis_id)}/review`, {
+                method: "POST", headers: { "Content-Type": "application/json" },
+                body: JSON.stringify({ decision, notes, person_id: decision === "confirmed_violation" ? document.getElementById("assessmentReviewPerson").value : null, item: decision === "confirmed_violation" ? document.getElementById("assessmentReviewItem").value : null }),
+            });
+            dialog.close();
+            broadcastViolationResolutionChanged();
+            await loadReports();
+        } catch (error) { notice.textContent = error.message || "Could not save review decision."; notice.hidden = false; }
+        finally { saveButton.disabled = false; }
+    };
+    document.getElementById("confirmViolationReview").addEventListener("click", () => {
+        pendingDecision = "confirmed_violation";
+        document.getElementById("assessmentReviewViolationFields").hidden = false;
+        document.getElementById("assessmentReviewNotesLabel").hidden = false;
+        document.getElementById("confirmViolationReview").hidden = true;
+        document.getElementById("markNoViolationReview").hidden = true;
+        const save = document.getElementById("saveAssessmentReview"); save.hidden = false; save.textContent = "Save confirmed violation";
+    });
+    document.getElementById("markNoViolationReview").addEventListener("click", () => {
+        pendingDecision = "no_violation";
+        document.getElementById("assessmentReviewNotesLabel").hidden = false;
+        document.getElementById("confirmViolationReview").hidden = true;
+        document.getElementById("markNoViolationReview").hidden = true;
+        const save = document.getElementById("saveAssessmentReview"); save.hidden = false; save.textContent = "Save No Violation";
+    });
+    document.getElementById("saveAssessmentReview").addEventListener("click", () => { if (pendingDecision) saveReview(pendingDecision); });
+    ["closeAssessmentReview", "cancelAssessmentReview"].forEach((id) => document.getElementById(id)?.addEventListener("click", () => dialog.close()));
+
+    const loadReports = async () => {
+        revokeMediaUrls();
+        for (const section of Object.values(sections)) section.body.replaceChildren(makeElement("tr", "", ""));
+        pageStatus.textContent = "Loading reports…";
+        const query = new URLSearchParams({ limit: String(pageSize), offset: String(offset) });
+        if (filters.status.value) query.set("status", filters.status.value);
+        if (filters.outcome.value) query.set("outcome", filters.outcome.value);
+        if (filters.media.value) query.set("media_type", filters.media.value);
+        if (filters.resolution.value) query.set("resolution_status", filters.resolution.value);
+        if (filters.category.value) query.set("violation_category", filters.category.value);
+        if (filters.violations.value) query.set("violations", filters.violations.value);
+        if (filters.from.value) query.set("date_from", filters.from.value);
+        if (filters.to.value) query.set("date_to", filters.to.value);
+        try {
+            const result = await requestJson(`/api/results?${query}`);
+            const pageCounts = { needs_review: 0, confirmed_violation: 0, no_violation: 0 };
+            for (const [outcome, section] of Object.entries(sections)) {
+                section.section.hidden = Boolean(filters.outcome.value && filters.outcome.value !== outcome);
+                section.body.replaceChildren();
+            }
+            for (const record of (result.items || [])) {
+                const outcome = record.status === "completed" ? (record.outcome || "needs_review") : "needs_review";
+                const section = sections[outcome] || sections.needs_review;
+                pageCounts[outcome] = (pageCounts[outcome] || 0) + 1;
+                const row = document.createElement("tr");
+                const mediaCell = makeElement("td", "report-filename-cell");
+                mediaCell.append(makeElement("strong", "", record.original_filename || "Saved analysis"));
+                if (record.status !== "completed") mediaCell.append(makeElement("small", "muted-copy", `Analysis ${record.status || "pending"}`));
+                const typeCell = makeElement("td", "report-nowrap", record.media_type === "video" ? "Video" : "Image");
+                const dateCell = makeElement("td", "report-nowrap", formatDate(record.created_at));
+                const finalStatus = record.status !== "completed" ? "Needs Review" : (outcomeNames[outcome] || "Needs Review");
+                const statusCell = makeElement("td", "report-nowrap");
+                statusCell.append(makeElement("span", `assessment-outcome-tag outcome-${outcome}`, finalStatus));
+                const missingCell = makeElement("td", "report-missing-cell");
+                missingCell.append(missingSummary(record, outcome));
+                const previewCell = makeElement("td", "report-preview-cell");
+                const actionsCell = makeElement("td", "report-actions-cell");
+                if (outcome === "needs_review" && record.status === "completed" && record.can_review) {
+                    actionsCell.append(makeAction("Inspect Evidence", () => openReview(record), "button button-primary button-small"));
+                } else {
+                    const inspect = makeElement("a", "button button-muted button-small", "Inspect Evidence");
+                    inspect.href = `/analysis-detail?id=${encodeURIComponent(record.analysis_id)}`;
+                    actionsCell.append(inspect);
+                }
+                actionsCell.append(makeAction("Download Original", (event) => downloadMedia(record, "original", event.currentTarget)));
+                if (record.annotated_filename) actionsCell.append(makeAction("Download Annotated Media", (event) => downloadMedia(record, "annotated", event.currentTarget)));
+                if (record.status === "completed") actionsCell.append(makeAction("Download PDF", (event) => downloadPdfReport(record.analysis_id, event.currentTarget, "resultsNotice"), "button button-muted button-small"));
+                row.append(mediaCell, typeCell, dateCell, statusCell, missingCell, previewCell, actionsCell);
+                section.body.append(row);
+                addMediaPreview(record, previewCell);
+            }
+            for (const section of Object.values(sections)) {
+                const outcome = Object.entries(sections).find(([, value]) => value === section)?.[0];
+                const currentPageCount = pageCounts[outcome] || 0;
+                section.count.textContent = `${currentPageCount} on this page`;
+                if (!section.body.children.length) {
+                    const row = makeElement("tr", "report-empty-row");
+                    const cell = makeElement("td", "", "No reports in this section.");
+                    cell.colSpan = 7;
+                    row.append(cell);
+                    section.body.replaceChildren(row);
+                }
+            }
+            emptyState.hidden = Number(result.total_count || 0) !== 0;
+            pageStatus.textContent = `Showing ${result.items?.length || 0} of ${(result.total_count || 0).toLocaleString()} matching reports`;
+            previousButton.disabled = offset === 0;
+            nextButton.disabled = !result.has_more;
+        } catch (error) {
+            for (const section of Object.values(sections)) section.body.replaceChildren();
+            list.prepend(makeElement("p", "notice error", error.message || "Reports could not be loaded."));
+            pageStatus.textContent = "Reports unavailable";
+            previousButton.disabled = true; nextButton.disabled = true;
+        }
+    };
+    document.getElementById("refreshResults")?.addEventListener("click", () => { offset = 0; loadReports(); });
+    Object.values(filters).forEach((element) => element?.addEventListener("change", () => { offset = 0; loadReports(); }));
+    previousButton.addEventListener("click", () => { offset = Math.max(0, offset - pageSize); loadReports(); });
+    nextButton.addEventListener("click", () => { offset += pageSize; loadReports(); });
+    window.addEventListener("vigilantai-violation-resolution-updated", loadReports);
+    if ("BroadcastChannel" in window) {
+        const channel = new BroadcastChannel("vigilantai-analytics");
+        channel.addEventListener("message", (event) => { if (["violation-resolution-updated", "analysis-saved"].includes(event.data?.type)) loadReports(); });
+    }
+    window.addEventListener("storage", (event) => { if (["vigilantai-violation-resolution-updated", "vigilantai-analysis-updated"].includes(event.key)) loadReports(); });
+    window.addEventListener("pagehide", revokeMediaUrls, { once: true });
+    await loadReports();
+}
+
+async function initCompactReportsPage() {
+    const list = document.getElementById("resultsList");
+    const queue = document.getElementById("needsReviewList");
+    if (!list || !queue) return;
+    const outcomeFilter = document.getElementById("filterOutcome");
+    const mediaFilter = document.getElementById("filterMedia");
+    const statusFilter = document.getElementById("filterStatus");
+    const resolutionFilter = document.getElementById("filterResolutionStatus");
+    const categoryFilter = document.getElementById("filterViolationCategory");
+    const violationFilter = document.getElementById("filterViolations");
+    const fromFilter = document.getElementById("filterFrom");
+    const toFilter = document.getElementById("filterTo");
+    const pageStatus = document.getElementById("resultsPageStatus");
+    const previousButton = document.getElementById("resultsPrevious");
+    const nextButton = document.getElementById("resultsNext");
+    const emptyState = document.getElementById("resultsEmpty");
+    const summaryButton = document.getElementById("downloadSummaryReport");
+    const pageSize = 40;
+    let offset = 0;
+    let hasMore = false;
+    let activeRecord = null;
+    let pendingDecision = null;
+    const activeObjectUrls = [];
+    const dialog = document.getElementById("assessmentReviewModal");
+    const reviewNotice = document.getElementById("assessmentReviewNotice");
+    const itemNames = { helmet: "Helmet", vest: "Safety Vest", gloves: "Gloves", boots: "Boots", goggles: "Goggles" };
+
+    summaryButton?.addEventListener("click", () => downloadWorkplaceSummaryPdf(summaryButton));
+    const initial = new URLSearchParams(window.location.search);
+    if (["confirmed_violation", "no_violation"].includes(initial.get("outcome"))) outcomeFilter.value = initial.get("outcome");
+    if (["image", "video"].includes(initial.get("media_type"))) mediaFilter.value = initial.get("media_type");
+    if (["completed", "failed", "processing", "pending", "queued"].includes(initial.get("status"))) statusFilter.value = initial.get("status");
+    if (["pending", "reviewed", "resolved"].includes(initial.get("resolution_status"))) resolutionFilter.value = initial.get("resolution_status");
+    if (["helmet", "vest", "gloves", "goggles", "boots"].includes(initial.get("violation_category"))) categoryFilter.value = initial.get("violation_category");
+    if (["true", "false"].includes(initial.get("violations"))) violationFilter.value = initial.get("violations");
+    if (initial.get("date_from")) fromFilter.value = initial.get("date_from");
+    if (initial.get("date_to")) toFilter.value = initial.get("date_to");
+
+    const friendlyAssessment = (record) => {
+        const people = record.safety_assessment?.person_assessments || [];
+        if (!people.length) return "Review the saved image and available person detections.";
+        return people.map((person) => {
+            const items = person.all_supported_items || person.assessed_items || [];
+            const states = items.map((entry) => `${itemNames[entry.item] || entry.item}: ${entry.status === "present" ? "Present" : "Needs review"}`);
+            return `${person.person_id || "Person"} · ${states.join(" · ") || "PPE needs review"}`;
+        }).join(" | ");
+    };
+    const mediaPreview = async (record, kind, host) => {
+        const name = kind === "annotated" ? record.annotated_filename : record.original_filename;
+        const path = kind === "annotated" ? `/api/results/${encodeURIComponent(record.analysis_id)}/annotated` : `/api/results/${encodeURIComponent(record.analysis_id)}/original`;
+        if (!name) { host.append(makeElement("span", "muted-copy", "Annotated image unavailable")); return; }
+        const isVideo = record.media_type === "video";
+        const image = makeElement(isVideo ? "video" : "img", "report-card-preview");
+        if (isVideo) { image.controls = true; image.preload = "metadata"; image.playsInline = true; }
+        else { image.alt = `${kind === "annotated" ? "Annotated" : "Original"} media for ${record.original_filename || "saved analysis"}`; image.loading = "lazy"; }
+        host.append(image);
+        try {
+            const blob = await fetchAuthenticatedBlob(path);
+            const objectUrl = URL.createObjectURL(blob);
+            activeObjectUrls.push(objectUrl);
+            image.src = objectUrl;
+            if (isVideo) image.load();
+            const download = makeElement("a", "button button-muted button-small", kind === "annotated" ? "Download image" : "Download original");
+            download.href = objectUrl;
+            download.download = name || "report-image";
+            host.append(download);
+        } catch {
+            image.remove();
+            host.append(makeElement("span", "muted-copy", kind === "annotated" ? "Annotated image unavailable" : "Original image unavailable"));
+        }
+    };
+    const violationCategories = (record) => {
+        const details = record.safety_assessment?.violation_details || [];
+        const unique = [...new Set(details.map((v) => String(v.item || "").toLowerCase()).filter((item) => itemNames[item]))];
+        return unique.map((item) => itemNames[item]);
+    };
+    const buildReportCard = async (record) => {
+        const card = makeElement("article", "previous-report-card");
+        const head = makeElement("div", "previous-report-head");
+        const info = makeElement("div", "");
+        info.append(makeElement("h3", "", record.original_filename || "Saved analysis"), makeElement("p", "muted-copy", formatDate(record.created_at)));
+        const statusText = record.status !== "completed" ? (record.status === "failed" ? "Analysis failed" : `Analysis ${record.status || "pending"}`) : (record.outcome === "no_violation" ? "No Violation" : "Confirmed Violation");
+        const statusClass = record.status !== "completed" ? "report-outcome-muted" : (record.outcome === "no_violation" ? "outcome-no_violation" : "outcome-confirmed_violation");
+        head.append(info, makeElement("span", `assessment-outcome-tag ${statusClass}`, statusText));
+        card.append(head);
+        const content = makeElement("div", "previous-report-content");
+        const categories = violationCategories(record);
+        const details = makeElement("div", "previous-report-details");
+        if (record.status === "completed" && record.outcome === "no_violation") {
+            details.append(makeElement("p", "report-status-copy", "All required PPE verified present."));
+        } else if (record.status === "completed") {
+            details.append(makeElement("p", "report-status-copy", "Confirmed missing PPE"));
+            if (categories.length) {
+                const chips = makeElement("div", "report-category-chips");
+                categories.forEach((category) => chips.append(makeElement("span", "report-category-chip", `Missing ${category}`)));
+                details.append(chips);
+            } else details.append(makeElement("span", "muted-copy", "Confirmed violation record"));
+            const persons = [...new Set((record.safety_assessment?.violation_details || []).map((v) => v.person_id).filter(Boolean))];
+            if (persons.length) details.append(makeElement("p", "muted-copy", persons.join(", ")));
+        } else details.append(makeElement("p", "report-status-copy", `Analysis status: ${record.status || "pending"}.`));
+        const previewHost = makeElement("div", "report-preview-actions");
+        content.append(details, previewHost);
+        card.append(content);
+        const actions = makeElement("div", "previous-report-actions");
+        if (record.status === "completed") {
+            const pdf = makeElement("button", "button button-primary button-small", "Download PDF");
+            pdf.type = "button";
+            pdf.addEventListener("click", () => downloadPdfReport(record.analysis_id, pdf, "resultsNotice"));
+            actions.append(pdf);
+        }
+        const view = makeElement("a", "button button-muted button-small", "Open report");
+        view.href = `/analysis-detail?id=${encodeURIComponent(record.analysis_id)}`;
+        actions.append(view);
+        if (record.outcome === "confirmed_violation") {
+            const manage = makeElement("a", "text-link", "Manage violations");
+            manage.href = `/analysis-detail?id=${encodeURIComponent(record.analysis_id)}`;
+            actions.append(manage);
+        }
+        card.append(actions);
+        await mediaPreview(record, "annotated", previewHost);
+        return card;
+    };
+    const loadNeedsReview = async () => {
+        const section = document.getElementById("needsReviewSection");
+        const count = document.getElementById("needsReviewCount");
+        try {
+            const { items = [] } = await requestJson("/api/results?status=completed&outcome=needs_review&limit=200&offset=0");
+            section.hidden = items.length === 0;
+            count.textContent = items.length ? `${items.length} awaiting review` : "";
+            const cards = await Promise.all(items.map(async (record) => {
+                const card = makeElement("article", "needs-review-card");
+                const text = makeElement("div", "needs-review-copy");
+                text.append(makeElement("h3", "", record.original_filename || "Saved analysis"), makeElement("p", "muted-copy", formatDate(record.created_at)), makeElement("p", "review-person-summary", friendlyAssessment(record)));
+                const imageHost = makeElement("div", "report-preview-actions");
+                const actions = makeElement("div", "needs-review-actions");
+                if (record.can_review) {
+                    const inspect = makeElement("button", "button button-muted button-small", "Inspect evidence");
+                    inspect.type = "button";
+                    inspect.addEventListener("click", () => openReview(record));
+                    actions.append(inspect);
+                }
+                card.append(text, imageHost, actions);
+                await mediaPreview(record, "original", imageHost);
+                return card;
+            }));
+            queue.replaceChildren(...cards);
+        } catch (error) {
+            section.hidden = false;
+            queue.replaceChildren(makeElement("p", "notice error", error.message || "Needs Review queue could not be loaded."));
+        }
+    };
+    const loadReports = async () => {
+        list.replaceChildren(makeElement("p", "muted-copy", "Loading saved reports…"));
+        try {
+            const query = new URLSearchParams({ limit: String(pageSize), offset: String(offset) });
+            if (statusFilter.value) query.set("status", statusFilter.value);
+            if (outcomeFilter.value) query.set("outcome", outcomeFilter.value);
+            if (mediaFilter.value) query.set("media_type", mediaFilter.value);
+            if (resolutionFilter.value) query.set("resolution_status", resolutionFilter.value);
+            if (categoryFilter.value) query.set("violation_category", categoryFilter.value);
+            if (violationFilter.value) query.set("violations", violationFilter.value);
+            if (fromFilter.value) query.set("date_from", fromFilter.value);
+            if (toFilter.value) query.set("date_to", toFilter.value);
+            const { items = [], has_more: more = false } = await requestJson(`/api/results?${query}`);
+            hasMore = more;
+            const finalReports = items.filter((record) => record.outcome !== "needs_review");
+            const cards = await Promise.all(finalReports.map(buildReportCard));
+            list.replaceChildren(...(cards.length ? cards : [makeElement("p", "muted-copy", "No previous reports match these filters.")]));
+            emptyState.hidden = true;
+            pageStatus.textContent = `${finalReports.length} report${finalReports.length === 1 ? "" : "s"} on this page`;
+            previousButton.disabled = offset === 0;
+            nextButton.disabled = !hasMore;
+        } catch (error) {
+            list.replaceChildren(makeElement("p", "notice error", error.message || "Previous reports could not be loaded."));
+        }
+    };
+    const openReview = async (record) => {
+        activeRecord = record;
+        pendingDecision = null;
+        document.getElementById("assessmentReviewMediaName").textContent = `${record.original_filename || "Saved analysis"} · ${formatDate(record.created_at)}`;
+        document.getElementById("assessmentReviewEvidence").replaceChildren(makeElement("p", "review-person-summary", friendlyAssessment(record)));
+        const people = record.safety_assessment?.person_assessments || [];
+        const personSelect = document.getElementById("assessmentReviewPerson");
+        personSelect.replaceChildren(...people.map((person) => new Option(person.person_id || "Person", person.person_id || "")));
+        const itemSelect = document.getElementById("assessmentReviewItem");
+        const updateItems = () => {
+            const person = people.find((candidate) => String(candidate.person_id) === personSelect.value);
+            const required = person?.configured_items || record.safety_assessment?.configured_required_items || record.safety_assessment?.required_items || Object.keys(itemNames);
+            itemSelect.replaceChildren(...required.filter((item) => itemNames[item]).map((item) => new Option(itemNames[item], item)));
+        };
+        personSelect.onchange = updateItems;
+        updateItems();
+        document.getElementById("assessmentReviewViolationFields").hidden = true;
+        document.getElementById("assessmentReviewNotesLabel").hidden = true;
+        document.getElementById("assessmentReviewNotes").value = "";
+        document.getElementById("confirmViolationReview").hidden = false;
+        document.getElementById("markNoViolationReview").hidden = false;
+        document.getElementById("saveAssessmentReview").hidden = true;
+        reviewNotice.hidden = true;
+        const history = document.getElementById("assessmentReviewHistory");
+        history.replaceChildren(makeElement("p", "muted-copy", "Loading review history…"));
+        dialog.showModal();
+        try {
+            const { reviews = [] } = await requestJson(`/api/results/${encodeURIComponent(record.analysis_id)}/review-history`);
+            history.replaceChildren(makeElement("h3", "", "Review history"), ...(reviews.length ? reviews.map((entry) => makeElement("p", "", `${entry.decision === "confirmed_violation" ? "Confirmed Violation" : entry.decision === "no_violation" ? "No Violation" : "Review"} · ${formatDate(entry.changed_at)}${entry.person_id ? ` · ${entry.person_id} / ${itemNames[entry.item] || entry.item || ""}` : ""} · ${entry.notes}`)) : [makeElement("p", "muted-copy", "No review decisions yet.")]));
+        } catch (error) { history.replaceChildren(makeElement("p", "notice error", error.message)); }
+    };
+    const submitDecision = async (decision) => {
+        if (!activeRecord) return;
+        const notesLabel = document.getElementById("assessmentReviewNotesLabel");
+        const notes = document.getElementById("assessmentReviewNotes").value.trim();
+        if (!notes) { reviewNotice.textContent = "Add a short review note before saving."; reviewNotice.hidden = false; notesLabel.hidden = false; return; }
+        const save = document.getElementById("saveAssessmentReview");
+        save.disabled = true;
+        try {
+            await requestJson(`/api/results/${encodeURIComponent(activeRecord.analysis_id)}/review`, {
+                method: "POST", headers: { "Content-Type": "application/json" },
+                body: JSON.stringify({ decision, notes, person_id: decision === "confirmed_violation" ? document.getElementById("assessmentReviewPerson").value : null, item: decision === "confirmed_violation" ? document.getElementById("assessmentReviewItem").value : null }),
+            });
+            dialog.close();
+            broadcastViolationResolutionChanged();
+            await Promise.all([loadReports(), loadNeedsReview()]);
+        } catch (error) { reviewNotice.textContent = error.message || "Could not save review decision."; reviewNotice.hidden = false; }
+        finally { save.disabled = false; }
+    };
+    document.getElementById("confirmViolationReview").addEventListener("click", () => {
+        pendingDecision = "confirmed_violation";
+        document.getElementById("assessmentReviewViolationFields").hidden = false;
+        document.getElementById("assessmentReviewNotesLabel").hidden = false;
+        document.getElementById("confirmViolationReview").hidden = true;
+        document.getElementById("markNoViolationReview").hidden = true;
+        document.getElementById("saveAssessmentReview").hidden = false;
+        document.getElementById("saveAssessmentReview").textContent = "Save confirmed violation";
+    });
+    document.getElementById("markNoViolationReview").addEventListener("click", () => {
+        pendingDecision = "no_violation";
+        document.getElementById("assessmentReviewNotesLabel").hidden = false;
+        document.getElementById("confirmViolationReview").hidden = true;
+        document.getElementById("markNoViolationReview").hidden = true;
+        document.getElementById("saveAssessmentReview").hidden = false;
+        document.getElementById("saveAssessmentReview").textContent = "Save No Violation";
+    });
+    document.getElementById("saveAssessmentReview").addEventListener("click", () => pendingDecision && submitDecision(pendingDecision));
+    ["closeAssessmentReview", "cancelAssessmentReview"].forEach((id) => document.getElementById(id)?.addEventListener("click", () => dialog.close()));
+    document.getElementById("refreshResults")?.addEventListener("click", () => { offset = 0; loadReports(); loadNeedsReview(); });
+    [statusFilter, outcomeFilter, mediaFilter, resolutionFilter, categoryFilter, violationFilter, fromFilter, toFilter].forEach((filter) => filter?.addEventListener("change", () => { offset = 0; loadReports(); }));
+    document.getElementById("resultsPrevious")?.addEventListener("click", () => { offset = Math.max(0, offset - pageSize); loadReports(); });
+    document.getElementById("resultsNext")?.addEventListener("click", () => { offset += pageSize; loadReports(); });
+    window.addEventListener("vigilantai-violation-resolution-updated", () => { loadReports(); loadNeedsReview(); });
+    if ("BroadcastChannel" in window) {
+        const channel = new BroadcastChannel("vigilantai-analytics");
+        channel.addEventListener("message", (event) => { if (["violation-resolution-updated", "analysis-saved"].includes(event.data?.type)) { loadReports(); loadNeedsReview(); } });
+    }
+    window.addEventListener("storage", (event) => { if (["vigilantai-violation-resolution-updated", "vigilantai-analysis-updated"].includes(event.key)) { loadReports(); loadNeedsReview(); } });
+    window.addEventListener("pagehide", () => activeObjectUrls.forEach((url) => URL.revokeObjectURL(url)), { once: true });
+    await Promise.all([loadReports(), loadNeedsReview()]);
 }
 
 function renderViolationResolutionDetails(panel, violations, analysisId) {
@@ -1746,7 +2435,7 @@ async function initAnalysisDetailPage() {
                         : "Not scored";
                     article.append(
                         makeElement("h3", "", `${person.person_id || "Person"} · ${scoreText}`),
-                        makeElement("p", "muted-copy", `Risk: ${person.risk_level === "insufficient_data" ? "not confirmed" : (person.risk_level || "not confirmed")} · Detection confidence: ${person.person_confidence ?? "unavailable"}`),
+                        makeElement("p", "muted-copy", `Risk: ${person.risk_level === "insufficient_data" ? "INCONCLUSIVE" : (person.risk_level || "INCONCLUSIVE")} · Detection confidence: ${person.person_confidence ?? "unavailable"}`),
                         makeElement("p", "muted-copy", `Person box [x1, y1, x2, y2]: ${Array.isArray(person.person_bbox_xyxy) ? person.person_bbox_xyxy.join(", ") : "unavailable"}`),
                     );
                     if (person.score_basis) article.append(makeElement("p", "muted-copy", person.score_basis));
@@ -1756,9 +2445,9 @@ async function initAnalysisDetailPage() {
                         const itemRow = document.createElement("li");
                         const itemStatus = item.status === "present" ? "SAFE – PPE detected"
                             : ["missing", "explicitly_missing"].includes(item.status) ? "VIOLATION – PPE missing"
-                            : "Status not confirmed";
+                            : "INCONCLUSIVE – insufficient evidence";
                         itemRow.append(makeElement("strong", "", `${item.item}: ${itemStatus}`));
-                        if (itemStatus !== "Status not confirmed" && item.reason) {
+                        if (item.reason) {
                             itemRow.append(makeElement("span", "", item.reason));
                         }
                         const evidence = [...(item.positive_evidence || []), ...(item.negative_evidence || [])];
@@ -1834,11 +2523,11 @@ async function initAnalyticsPage() {
         return categoryColors[category] || palette[0];
     };
     const statusColors = {
-        completed: "#0f9d8a",
-        failed: "#e84a72",
-        processing: "#f59e0b",
-        pending: "#2563eb",
-        queued: "#8b5cf6",
+        completed: "#20856a",
+        failed: "#b64050",
+        processing: "#087f8c",
+        pending: "#245ea8",
+        queued: "#6d5bd0",
     };
     let requestVersion = 0;
 
@@ -1876,9 +2565,15 @@ async function initAnalyticsPage() {
             responsive: true,
             maintainAspectRatio: false,
             animation: { duration: 250 },
-            onHover: (event, elements) => { if (event.native) event.native.target.style.cursor = name === "confirmedPpe" && elements.length ? "pointer" : "default"; },
+            onHover: (event, elements) => { if (event.native) event.native.target.style.cursor = ["confirmedPpe", "outcome"].includes(name) && elements.length ? "pointer" : "default"; },
             onClick: (_event, elements) => {
-                if (name !== "confirmedPpe" || !elements.length) return;
+                if (!elements.length) return;
+                if (name === "outcome") {
+                    const outcome = ["confirmed_violation", "no_violation", "needs_review"][elements[0].index];
+                    if (outcome) window.location.href = `/reports.html?outcome=${outcome}`;
+                    return;
+                }
+                if (name !== "confirmedPpe") return;
                 const category = String(labels[elements[0].index] || "").toLowerCase().replace(/^missing\s+/, "");
                 if (["helmet", "vest", "gloves", "goggles", "boots"].includes(category)) {
                     window.location.href = `/reports.html?violations=true&violation_category=${encodeURIComponent(category)}`;
@@ -1888,9 +2583,14 @@ async function initAnalyticsPage() {
                 legend: {
                     display: isDonut,
                     position: "bottom",
-                    labels: { color: "#43546b", padding: 14, usePointStyle: true, boxWidth: 9, font: { size: 13 } },
+                    labels: { color: "#24466f", padding: 16, usePointStyle: true, pointStyle: "circle", boxWidth: 9, font: { size: 12, weight: "600" } },
                 },
                 tooltip: {
+                    backgroundColor: "#102b4e",
+                    titleColor: "#ffffff",
+                    bodyColor: "#eaf3ff",
+                    padding: 12,
+                    cornerRadius: 9,
                     callbacks: {
                         label: (item) => {
                             const value = Number(item.parsed.y ?? item.parsed);
@@ -1991,6 +2691,8 @@ async function initAnalyticsPage() {
             refreshClassOptions(data.available_detection_classes || []);
             document.getElementById("metricAnalyses").textContent = data.completed_analyses;
             document.getElementById("metricConfirmedViolations").textContent = data.confirmed_violation_count;
+            document.getElementById("metricNoViolation").textContent = data.no_violation_analysis_count ?? 0;
+            document.getElementById("metricNeedsReview").textContent = data.needs_review_analysis_count ?? 0;
             document.getElementById("metricPendingViolations").textContent = `${data.pending_violation_count ?? "Unavailable"} pending resolution`;
             document.getElementById("metricResolvedViolations").textContent = data.resolution_tracking_available
                 ? (data.resolved_violation_count ?? 0)
@@ -2027,6 +2729,16 @@ async function initAnalyticsPage() {
                     : "No saved safety assessments are available.",
                 data.violation_distribution.map((item) => colorForCategory(item.label)),
                 "Confirmed violations",
+            );
+            renderChart(
+                "outcome",
+                ["Confirmed Violation", "No Violation", "Needs Review"],
+                [data.confirmed_violation_analysis_count || 0, data.no_violation_analysis_count || 0, data.needs_review_analysis_count || 0],
+                "doughnut",
+                chartContext(data, `${data.completed_analyses} completed assessments · Needs Review is excluded from both final outcomes`),
+                "No completed assessment outcomes.",
+                ["#c74352", "#20856a", "#d28a18"],
+                "Completed assessments",
             );
             renderChart(
                 "activity",
@@ -2238,7 +2950,7 @@ function renderPolicyResults(data, container, originalPreviewUrl) {
 
             const pId = makeElement("strong", "", person.person_id || "Person");
             const rawRisk = person.risk_level || "unconfirmed";
-            const riskLabel = rawRisk === "insufficient_data" ? "Status not confirmed" : `${rawRisk} Risk`;
+            const riskLabel = rawRisk === "insufficient_data" ? "INCONCLUSIVE" : `${rawRisk} Risk`;
             const riskBadge = makeElement("span", `risk-tag risk-${rawRisk}`, riskLabel);
             cardHeader.append(pId, riskBadge);
 
@@ -2249,7 +2961,7 @@ function renderPolicyResults(data, container, originalPreviewUrl) {
 
             const scoreText = Number.isFinite(person.safety_score)
                 ? `${scoreLabel}: ${Number(person.safety_score).toFixed(1)}% (Assessed items: ${personItemsStr})`
-                : `${scoreLabel}: Not scored — visual status is not confirmed for: ${personItemsStr}`;
+                : `${scoreLabel}: Not scored — one or more PPE items are inconclusive: ${personItemsStr}`;
             const scoreP = makeElement("p", "muted-copy", scoreText);
             scoreP.style.fontWeight = "600";
             scoreP.style.color = Number.isFinite(person.safety_score) ? "var(--text-primary, #e2e8f0)" : "var(--text-muted, #64748b)";
@@ -2259,7 +2971,7 @@ function renderPolicyResults(data, container, originalPreviewUrl) {
                 const li = document.createElement("li");
                 const statusLabel = item.status === "present" ? "SAFE – PPE detected"
                     : ["missing", "explicitly_missing"].includes(item.status) ? "VIOLATION – PPE missing"
-                    : "Status not confirmed";
+                    : "INCONCLUSIVE – insufficient evidence";
 
                 li.append(makeElement("strong", "", `${item.item}: ${statusLabel}`));
                 itemsList.append(li);
@@ -3153,12 +3865,14 @@ async function initSafetyAssistantPage() {
                                 const pill = document.createElement("span");
                                 const rawStatus = String(item.status || "unknown");
                                 pill.className = `assistant-status-pill ${rawStatus}`;
-                                pill.textContent = rawStatus.replaceAll("_", " ");
+                                pill.textContent = rawStatus === "present" ? "SAFE"
+                                    : ["missing", "explicitly_missing"].includes(rawStatus) ? "VIOLATION"
+                                    : "INCONCLUSIVE";
                                 const reason = document.createElement("span");
                                 reason.className = "assistant-source-location";
-                                reason.textContent = item.status === "present" || ["missing", "explicitly_missing"].includes(item.status)
-                                    ? (item.reason || "")
-                                    : "Status not confirmed.";
+                                reason.textContent = item.reason || (rawStatus === "present" || ["missing", "explicitly_missing"].includes(rawStatus)
+                                    ? ""
+                                    : "INCONCLUSIVE — evidence is insufficient.");
                                 row.append(itemLabel, pill, reason);
                                 table.append(row);
                             });
@@ -3349,6 +4063,8 @@ async function initViolationMonitoringPage() {
     const nextBtn = document.getElementById("violationsNextBtn");
     const pageNumElm = document.getElementById("violationsPageNumber");
     const pageInfoElm = document.getElementById("violationsPageInfo");
+    const tablePanel = document.getElementById("violationsTablePanel");
+    const kpiFilterButtons = [...document.querySelectorAll("[data-violation-status]")];
 
     const categoryNames = {
         helmet: "Missing Helmet",
@@ -3388,18 +4104,57 @@ async function initViolationMonitoringPage() {
         return params;
     }
 
+    function syncKpiFilterState() {
+        const activeStatus = statusFilter?.value || "all";
+        kpiFilterButtons.forEach((button) => {
+            const selected = button.dataset.violationStatus === activeStatus;
+            button.classList.toggle("is-active", selected);
+            button.setAttribute("aria-pressed", String(selected));
+        });
+    }
+
+    function clearFiltersExceptStatus() {
+        if (searchInput) searchInput.value = "";
+        if (categoryFilter) categoryFilter.value = "all";
+        if (locationFilter) locationFilter.value = "all";
+        if (departmentFilter) departmentFilter.value = "all";
+        if (severityFilter) severityFilter.value = "all";
+        if (fromFilter) fromFilter.value = "";
+        if (toFilter) toFilter.value = "";
+        if (sortBy) sortBy.value = "created_at";
+        if (sortOrder) sortOrder.value = "desc";
+    }
+
+    async function applyKpiStatus(status) {
+        clearFiltersExceptStatus();
+        if (statusFilter) statusFilter.value = status;
+        currentPage = 1;
+        syncKpiFilterState();
+        await Promise.all([loadTable(), loadMetrics()]);
+        tablePanel?.scrollIntoView({ behavior: "smooth", block: "start" });
+        tablePanel?.focus({ preventScroll: true });
+    }
+
     async function loadMetrics() {
         try {
             const query = buildFilterQuery();
-            const metrics = await requestJson(`/api/violations/metrics?${query.toString()}`);
-            if (!metrics) return;
+            const filterParams = new URLSearchParams(query);
+            filterParams.delete("sort_by");
+            filterParams.delete("sort_order");
+            const summaryRequest = requestJson("/api/violations/metrics");
+            const filteredRequest = filterParams.size
+                ? requestJson(`/api/violations/metrics?${filterParams.toString()}`)
+                : summaryRequest;
+            const [summaryMetrics, chartMetrics] = await Promise.all([summaryRequest, filteredRequest]);
+            if (!summaryMetrics || !chartMetrics) return;
+            syncKpiFilterState();
 
-            document.getElementById("metricTotalViolations").textContent = (metrics.total_violations ?? 0).toLocaleString();
-            document.getElementById("metricPendingViolations").textContent = (metrics.pending_violations ?? 0).toLocaleString();
-            document.getElementById("metricReviewedViolations").textContent = (metrics.reviewed_violations ?? 0).toLocaleString();
-            document.getElementById("metricResolvedViolations").textContent = (metrics.resolved_violations ?? 0).toLocaleString();
+            document.getElementById("metricTotalViolations").textContent = (summaryMetrics.total_violations ?? 0).toLocaleString();
+            document.getElementById("metricPendingViolations").textContent = (summaryMetrics.pending_violations ?? 0).toLocaleString();
+            document.getElementById("metricReviewedViolations").textContent = (summaryMetrics.reviewed_violations ?? 0).toLocaleString();
+            document.getElementById("metricResolvedViolations").textContent = (summaryMetrics.resolved_violations ?? 0).toLocaleString();
 
-            const rate = Number(metrics.resolution_rate ?? 0);
+            const rate = Number(summaryMetrics.resolution_rate ?? 0);
             document.getElementById("metricResolutionRate").textContent = `${rate}%`;
             const bar = document.getElementById("metricResolutionBar");
             if (bar) {
@@ -3408,9 +4163,9 @@ async function initViolationMonitoringPage() {
             }
 
             // Populate Locations dropdown dynamically if empty
-            if (locationFilter && locationFilter.options.length <= 1 && metrics.available_locations?.length) {
+            if (locationFilter && locationFilter.options.length <= 1 && summaryMetrics.available_locations?.length) {
                 const currentVal = locationFilter.value;
-                metrics.available_locations.forEach((loc) => {
+                summaryMetrics.available_locations.forEach((loc) => {
                     const opt = document.createElement("option");
                     opt.value = loc;
                     opt.textContent = loc;
@@ -3420,9 +4175,9 @@ async function initViolationMonitoringPage() {
             }
 
             // Populate Departments dropdown dynamically if empty
-            if (departmentFilter && departmentFilter.options.length <= 1 && metrics.available_departments?.length) {
+            if (departmentFilter && departmentFilter.options.length <= 1 && summaryMetrics.available_departments?.length) {
                 const currentVal = departmentFilter.value;
-                metrics.available_departments.forEach((dept) => {
+                summaryMetrics.available_departments.forEach((dept) => {
                     const opt = document.createElement("option");
                     opt.value = dept;
                     opt.textContent = dept;
@@ -3432,7 +4187,7 @@ async function initViolationMonitoringPage() {
             }
 
             // Render Charts
-            renderCharts(metrics);
+            renderCharts(chartMetrics);
         } catch (error) {
             console.error("Failed to load violation metrics:", error);
         }
@@ -3460,16 +4215,37 @@ async function initViolationMonitoringPage() {
                         datasets: [{
                             label: "Violations",
                             data: items.map((i) => i.count),
-                            backgroundColor: ["#b83e46", "#1f64a3", "#a96812", "#167c79", "#7c3aed"],
-                            borderRadius: 4,
+                            backgroundColor: ["#245ea8", "#087f8c", "#20856a", "#6d5bd0", "#37a0bc"],
+                            borderRadius: 7,
+                            borderSkipped: false,
                         }],
                     },
                     options: {
                         responsive: true,
                         maintainAspectRatio: false,
-                        plugins: { legend: { display: false } },
+                        indexAxis: "y",
+                        plugins: {
+                            legend: { display: false },
+                            tooltip: {
+                                backgroundColor: "#102b4e",
+                                titleColor: "#ffffff",
+                                bodyColor: "#eaf3ff",
+                                padding: 12,
+                                cornerRadius: 9,
+                                displayColors: true,
+                                callbacks: { label: (context) => ` ${context.parsed.x ?? context.parsed.y} saved violation${(context.parsed.x ?? context.parsed.y) === 1 ? "" : "s"}` },
+                            },
+                        },
                         scales: {
-                            y: { beginAtZero: true, ticks: { precision: 0 } },
+                            x: {
+                                beginAtZero: true,
+                                ticks: { precision: 0, color: "#526b88", font: { size: 12, weight: "600" } },
+                                grid: { color: "rgba(82, 107, 136, .12)", drawBorder: false },
+                            },
+                            y: {
+                                ticks: { color: "#24466f", font: { size: 12, weight: "600" } },
+                                grid: { display: false, drawBorder: false },
+                            },
                         },
                     },
                 });
@@ -3496,17 +4272,26 @@ async function initViolationMonitoringPage() {
                         datasets: [{
                             label: "Violations",
                             data: locs.map((l) => l.count),
-                            backgroundColor: "#1f64a3",
-                            borderRadius: 4,
+                            backgroundColor: "rgba(36, 94, 168, .86)",
+                            hoverBackgroundColor: "#087f8c",
+                            borderRadius: 7,
+                            borderSkipped: false,
                         }],
                     },
                     options: {
                         indexAxis: "y",
                         responsive: true,
                         maintainAspectRatio: false,
-                        plugins: { legend: { display: false } },
+                        plugins: {
+                            legend: { display: false },
+                            tooltip: {
+                                backgroundColor: "#102b4e", titleColor: "#fff", bodyColor: "#eaf3ff",
+                                padding: 12, cornerRadius: 9,
+                            },
+                        },
                         scales: {
-                            x: { beginAtZero: true, ticks: { precision: 0 } },
+                            x: { beginAtZero: true, ticks: { precision: 0, color: "#526b88" }, grid: { color: "rgba(82, 107, 136, .12)", drawBorder: false } },
+                            y: { ticks: { color: "#24466f", font: { size: 12, weight: "600" } }, grid: { display: false, drawBorder: false } },
                         },
                     },
                 });
@@ -3534,27 +4319,37 @@ async function initViolationMonitoringPage() {
                             {
                                 label: "Detected Violations",
                                 data: trendData.map((d) => d.detected),
-                                borderColor: "#b83e46",
-                                backgroundColor: "rgba(184, 62, 70, 0.1)",
+                                borderColor: "#245ea8",
+                                backgroundColor: "rgba(36, 94, 168, 0.12)",
                                 tension: 0.3,
                                 fill: true,
+                                pointRadius: 3,
+                                pointHoverRadius: 6,
+                                borderWidth: 3,
                             },
                             {
                                 label: "Resolved",
                                 data: trendData.map((d) => d.resolved),
-                                borderColor: "#238269",
-                                backgroundColor: "rgba(35, 130, 105, 0.1)",
+                                borderColor: "#0e8c7b",
+                                backgroundColor: "rgba(14, 140, 123, 0.11)",
                                 tension: 0.3,
                                 fill: true,
+                                pointRadius: 3,
+                                pointHoverRadius: 6,
+                                borderWidth: 3,
                             },
                         ],
                     },
                     options: {
                         responsive: true,
                         maintainAspectRatio: false,
-                        plugins: { legend: { position: "top" } },
+                        plugins: {
+                            legend: { position: "top", labels: { usePointStyle: true, pointStyle: "circle", color: "#24466f", padding: 18, font: { size: 12, weight: "600" } } },
+                            tooltip: { backgroundColor: "#102b4e", titleColor: "#fff", bodyColor: "#eaf3ff", padding: 12, cornerRadius: 9, usePointStyle: true },
+                        },
                         scales: {
-                            y: { beginAtZero: true, ticks: { precision: 0 } },
+                            x: { ticks: { color: "#526b88", font: { size: 11 } }, grid: { display: false } },
+                            y: { beginAtZero: true, ticks: { precision: 0, color: "#526b88" }, grid: { color: "rgba(82, 107, 136, .12)", drawBorder: false } },
                         },
                     },
                 });
@@ -3582,16 +4377,18 @@ async function initViolationMonitoringPage() {
                         labels: ["Pending", "In Review", "Resolved"],
                         datasets: [{
                             data: [pending, reviewed, resolved],
-                            backgroundColor: ["#d97706", "#2563eb", "#16a34a"],
-                            borderWidth: 2,
-                            borderColor: "#ffffff",
+                            backgroundColor: ["#087f8c", "#6d5bd0", "#20856a"],
+                            hoverOffset: 8,
+                            borderWidth: 3,
+                            borderColor: "#f8fbff",
                         }],
                     },
                     options: {
                         responsive: true,
                         maintainAspectRatio: false,
                         plugins: {
-                            legend: { position: "bottom" },
+                            legend: { position: "bottom", labels: { usePointStyle: true, pointStyle: "circle", color: "#24466f", padding: 18, font: { size: 12, weight: "600" } } },
+                            tooltip: { backgroundColor: "#102b4e", titleColor: "#fff", bodyColor: "#eaf3ff", padding: 12, cornerRadius: 9 },
                         },
                         cutout: "68%",
                     },
@@ -3614,6 +4411,10 @@ async function initViolationMonitoringPage() {
             const items = res?.items || [];
             totalRecords = res?.total || 0;
             totalPages = Math.max(1, Math.ceil(totalRecords / pageSize));
+            if (currentPage > totalPages) {
+                currentPage = totalPages;
+                return loadTable();
+            }
 
             updatePaginationInfo();
 
@@ -3637,13 +4438,28 @@ async function initViolationMonitoringPage() {
                 const thumbWrap = makeElement("div", "thumb-preview-wrap");
                 if (item.annotated_filename) {
                     const mediaUrl = `/api/results/${encodeURIComponent(item.analysis_id)}/annotated`;
-                    const imgElm = makeElement("img", "annotated-thumb");
-                    imgElm.alt = `Detection for ${item.violation_id}`;
-                    imgElm.loading = "lazy";
-                    thumbWrap.appendChild(imgElm);
-                    thumbWrap.title = "Click to enlarge detection image";
+                    let imgElm = null;
+                    if (item.media_type === "video") {
+                        thumbWrap.appendChild(makeElement("span", "thumb-video-label", "▶ Video"));
+                        thumbWrap.title = "Play annotated detection video";
+                    } else {
+                        imgElm = makeElement("img", "annotated-thumb");
+                        imgElm.alt = `Detection for ${item.violation_id}`;
+                        imgElm.loading = "lazy";
+                        thumbWrap.appendChild(imgElm);
+                        thumbWrap.title = "Click to enlarge detection image";
+                    }
+                    thumbWrap.setAttribute("role", "button");
+                    thumbWrap.tabIndex = 0;
+                    thumbWrap.setAttribute("aria-label", item.media_type === "video" ? `Play annotated video for ${item.violation_id}` : `View annotated image for ${item.violation_id}`);
                     thumbWrap.addEventListener("click", () => openMediaModal(item, mediaUrl));
-                    annotatedMediaLoads.push({ element: imgElm, url: mediaUrl });
+                    thumbWrap.addEventListener("keydown", (event) => {
+                        if (event.key === "Enter" || event.key === " ") {
+                            event.preventDefault();
+                            openMediaModal(item, mediaUrl);
+                        }
+                    });
+                    if (imgElm) annotatedMediaLoads.push({ element: imgElm, url: mediaUrl });
                 } else {
                     thumbWrap.innerHTML = `<span class="thumb-no-media">No Media</span>`;
                 }
@@ -3879,6 +4695,7 @@ async function initViolationMonitoringPage() {
                 notifyViolationUpdated();
 
                 reviewModal?.close();
+                currentPage = 1;
                 await Promise.all([loadTable(), loadMetrics()]);
             } catch (err) {
                 setNotice(modalNotice, err.message || "Failed to update violation status.", true);
@@ -4011,6 +4828,15 @@ async function initViolationMonitoringPage() {
     }
 
     // Filter controls
+    kpiFilterButtons.forEach((button) => {
+        button.addEventListener("click", () => {
+            const selectedStatus = button.dataset.violationStatus || "all";
+            applyKpiStatus(selectedStatus).catch((error) => {
+                setNotice(noticeElm, error.message || "Could not apply the status filter.", true);
+            });
+        });
+    });
+
     if (applyBtn) {
         applyBtn.addEventListener("click", () => {
             currentPage = 1;
@@ -4130,7 +4956,7 @@ async function startApplication() {
     if (pageName === "upload") initUploadPage();
     if (pageName === "workflow") initWorkflowPage();
     if (pageName === "violations") initViolationMonitoringPage();
-    if (pageName === "results" || pageName === "reports") initResultsPage();
+    if (pageName === "results" || pageName === "reports") initRowReportsPage();
     if (pageName === "analytics") initAnalyticsPage();
     if (pageName === "analysis-detail") initAnalysisDetailPage();
     if (pageName === "settings") initSettingsPage();

@@ -32,6 +32,11 @@ def _summary():
             {"label": "Gloves", "count": 2},
         ],
         "violation_distribution": [{"label": "gloves", "count": 1}],
+        "assessment_outcome_distribution": [
+            {"outcome": "confirmed_violation", "count": 1},
+            {"outcome": "no_violation", "count": 1},
+            {"outcome": "needs_review", "count": 0},
+        ],
         "activity": [{"date": "2026-01-01", "count": 1}, {"date": "2026-01-03", "count": 1}],
     }
 
@@ -46,6 +51,10 @@ def test_workplace_summary_pdf_contains_only_supplied_aggregate_statistics():
         "Historical analysis statistics",
         "PPE detection distribution",
         "Confirmed violation statistics",
+        "Assessment outcomes",
+        "Confirmed Violation",
+        "No Violation",
+        "Needs Review (excluded from both final outcomes)",
         "Analysis history",
         "Safety observations",
         "Helmet",

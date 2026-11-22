@@ -19,6 +19,7 @@ from starlette.concurrency import run_in_threadpool
 
 from backend.database import (
     analytics_summary,
+    count_analyses,
     create_analysis,
     create_repository,
     delete_document_record,
@@ -30,6 +31,7 @@ from backend.database import (
     get_violation_history,
     initialize_database,
     list_analyses,
+    record_assessment_review,
     list_document_records,
     list_repositories,
     list_violations,
@@ -277,6 +279,13 @@ class ViolationResolutionUpdate(BaseModel):
     status: Literal["pending", "reviewed", "resolved"]
     remarks: str | None = Field(default=None, max_length=1000)
     corrective_action: str | None = Field(default=None, max_length=1000)
+
+
+class AssessmentReviewUpdate(BaseModel):
+    decision: Literal["needs_review", "confirmed_violation", "no_violation"]
+    notes: str = Field(..., min_length=1, max_length=2000)
+    person_id: str | None = Field(default=None, max_length=100)
+    item: Literal["helmet", "vest", "gloves", "boots", "goggles"] | None = None
 
 
 @app.middleware("http")
@@ -902,6 +911,7 @@ def results(
     date_to: str | None = Query(None, pattern=r"^\d{4}-\d{2}-\d{2}$"),
     resolution_status: str | None = None,
     violation_category: str | None = None,
+    outcome: str | None = None,
     limit: int = Query(100, ge=1, le=200),
     offset: int = Query(0, ge=0),
 ):
@@ -909,6 +919,8 @@ def results(
         raise HTTPException(status_code=400, detail="Unsupported analysis status.")
     if resolution_status not in (None, "pending", "reviewed", "resolved"):
         raise HTTPException(status_code=400, detail="Unsupported violation resolution status.")
+    if outcome not in (None, "confirmed_violation", "no_violation", "needs_review"):
+        raise HTTPException(status_code=400, detail="Unsupported assessment outcome.")
     if violation_category not in (None, "helmet", "vest", "gloves", "goggles", "boots"):
         raise HTTPException(status_code=400, detail="Unsupported PPE violation category.")
     try:
@@ -929,10 +941,29 @@ def results(
         owner_uid=user_owner_scope(request.state.user),
         resolution_status=resolution_status,
         violation_category=violation_category,
+        outcome=outcome,
         offset=offset,
     )
+    total_count = count_analyses(
+        status=status,
+        media_type=media_type,
+        violation=violations,
+        date_from=date_from,
+        date_to=date_to,
+        owner_uid=user_owner_scope(request.state.user),
+        resolution_status=resolution_status,
+        violation_category=violation_category,
+        outcome=outcome,
+    )
+    for item in items:
+        item["can_review"] = request.state.user.get("role") == "admin"
     has_more = len(items) > limit
-    return {"items": items[:limit], "count": min(len(items), limit), "has_more": has_more}
+    return {
+        "items": items[:limit],
+        "count": min(len(items), limit),
+        "total_count": total_count,
+        "has_more": has_more,
+    }
 
 
 @app.get("/api/violations")
@@ -1214,6 +1245,37 @@ def result_detail(analysis_id: str, request: Request):
     return record
 
 
+@app.post("/api/results/{analysis_id}/review")
+def review_assessment(analysis_id: str, payload: AssessmentReviewUpdate, request: Request):
+    if request.state.user.get("role") != "admin":
+        raise HTTPException(status_code=403, detail="Administrator review access is required.")
+    record = require_owned_analysis(analysis_id, request.state.user)
+    try:
+        review = record_assessment_review(
+            analysis_id,
+            payload.decision,
+            payload.notes,
+            request.state.user["uid"],
+            person_id=payload.person_id,
+            item=payload.item,
+            owner_uid=user_owner_scope(request.state.user),
+        )
+    except ValueError as error:
+        raise HTTPException(status_code=409, detail=str(error)) from error
+    if review is None:
+        raise HTTPException(status_code=404, detail="Analysis record not found.")
+    updated = get_analysis(analysis_id, owner_uid=user_owner_scope(request.state.user)) or record
+    return {"review": review, "outcome": updated.get("outcome"), "analysis": updated}
+
+
+@app.get("/api/results/{analysis_id}/review-history")
+def assessment_review_history(analysis_id: str, request: Request):
+    if request.state.user.get("role") != "admin":
+        raise HTTPException(status_code=403, detail="Administrator review access is required.")
+    record = require_owned_analysis(analysis_id, request.state.user)
+    return {"analysis_id": analysis_id, "outcome": record.get("outcome"), "reviews": record.get("review_history", [])}
+
+
 @app.get("/api/results/{analysis_id}/annotated")
 def annotated_result(analysis_id: str, request: Request, download: bool = False):
     record = require_owned_analysis(analysis_id, request.state.user)
@@ -1466,14 +1528,37 @@ def analysis_detail_query_page(id: str | None = None):
 
 @app.get("/firebase-config.json", include_in_schema=False)
 def firebase_web_config():
-    """Serve only the public Firebase web configuration needed by the browser SDK."""
-    config = {
+    """Serve only public Firebase Web SDK fields, preferring runtime environment values."""
+    env_config = {
         "apiKey": os.environ.get("FIREBASE_WEB_API_KEY", "").strip(),
         "authDomain": os.environ.get("FIREBASE_AUTH_DOMAIN", "").strip(),
         "projectId": os.environ.get("FIREBASE_PROJECT_ID", "").strip(),
     }
+    config = env_config
     if not all(config.values()):
-        raise HTTPException(status_code=503, detail="Firebase web authentication is not configured.")
+        # Local developer setups may already have the public SDK config file.
+        # It is gitignored by default, so deployed environments should use the
+        # FIREBASE_WEB_* variables above. Only the three public SDK fields are
+        # returned; Admin credentials are never read or served here.
+        config_path = FRONTEND_DIR / "firebase-config.json"
+        try:
+            static_config = json.loads(config_path.read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError):
+            static_config = {}
+        if isinstance(static_config, dict):
+            config = {
+                "apiKey": str(static_config.get("apiKey") or "").strip(),
+                "authDomain": str(static_config.get("authDomain") or "").strip(),
+                "projectId": str(static_config.get("projectId") or "").strip(),
+            }
+    if not all(config.values()):
+        raise HTTPException(
+            status_code=503,
+            detail=(
+                "Firebase web authentication is not configured. Set "
+                "FIREBASE_WEB_API_KEY, FIREBASE_AUTH_DOMAIN, and FIREBASE_PROJECT_ID."
+            ),
+        )
     return JSONResponse(config, headers={"Cache-Control": "no-store"})
 
 

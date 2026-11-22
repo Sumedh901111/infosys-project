@@ -6,9 +6,9 @@
     <meta name="theme-color" content="#f3f6fa">
     <title>Reports | VigilantAI</title>
     <link rel="stylesheet" href="/style.css?v=20261018-2">
-    <link rel="stylesheet" href="/enterprise.css?v=20261119-4">
+    <link rel="stylesheet" href="/enterprise.css?v=20261122-2">
     <script src="/auth.js?v=20261102-1" defer></script>
-    <script src="/app.js?v=20261119-6" defer></script>
+    <script src="/app.js?v=20261122-5" defer></script>
 </head>
 <body data-page="reports">
     <div class="app-shell">
@@ -19,27 +19,48 @@
         </aside>
         <main class="page-main">
             <header class="page-head">
-                <div><p class="kicker">SAVED ANALYSIS RECORDS</p><h1>Reports</h1><p class="page-summary">Generate individual and workplace summary PDFs from saved analysis records.</p></div>
+                <div><p class="kicker">SAVED ANALYSIS RECORDS</p><h1>Previous Reports</h1><p class="page-summary">Review saved workplace assessments and download their reports.</p></div>
                 <div class="report-head-actions"><button type="button" class="button button-primary" id="downloadSummaryReport">Download workplace summary PDF</button><div class="system-pill" id="systemStatus" data-state="checking">Checking model status</div></div>
             </header>
             <p id="summaryReportNotice" class="notice error" role="alert" hidden></p>
-            <section class="panel results-panel">
+            <section class="panel results-panel previous-reports-panel">
+                <div class="reports-section-heading"><div><p class="kicker">SAVED ASSESSMENTS</p><h2>Previous Reports</h2></div></div>
                 <div class="filter-row">
-                    <label>Status<select id="filterStatus"><option value="">All statuses</option><option value="completed">Completed</option><option value="failed">Failed</option><option value="processing">Processing</option><option value="pending">Pending</option><option value="queued">Queued</option></select></label>
+                    <label>Analysis status<select id="filterStatus"><option value="completed" selected>Completed</option><option value="">All statuses</option><option value="failed">Failed</option><option value="processing">Processing</option><option value="pending">Pending</option><option value="queued">Queued</option></select></label>
+                    <label>Final status<select id="filterOutcome"><option value="">All outcomes</option><option value="needs_review">Needs Review</option><option value="confirmed_violation">Confirmed Violation</option><option value="no_violation">No Violation</option></select></label>
                     <label>Media<select id="filterMedia"><option value="">All media</option><option value="image">Images</option><option value="video">Videos</option></select></label>
-                    <label>Violations<select id="filterViolations"><option value="">Any</option><option value="true">With violations</option><option value="false">No violations</option></select></label>
-                    <label>Resolution status<select id="filterResolutionStatus"><option value="">All resolutions</option><option value="pending">Pending</option><option value="reviewed">In Review</option><option value="resolved">Resolved</option></select></label>
-                    <label>Violation category<select id="filterViolationCategory"><option value="">All categories</option><option value="helmet">Missing Helmet</option><option value="vest">Missing Vest</option><option value="gloves">Missing Gloves</option><option value="goggles">Missing Goggles</option><option value="boots">Missing Boots</option></select></label>
+                    <label>Resolution<select id="filterResolutionStatus"><option value="">All resolutions</option><option value="pending">Pending</option><option value="reviewed">In Review</option><option value="resolved">Resolved</option></select></label>
+                    <label>Violation category<select id="filterViolationCategory"><option value="">All categories</option><option value="helmet">Missing Helmet</option><option value="vest">Missing Safety Vest</option><option value="gloves">Missing Gloves</option><option value="goggles">Missing Goggles</option><option value="boots">Missing Boots</option></select></label>
+                    <label>Violation records<select id="filterViolations"><option value="">Any</option><option value="true">With violations</option><option value="false">No violations</option></select></label>
                     <label>From<input type="date" id="filterFrom"></label>
                     <label>To<input type="date" id="filterTo"></label>
                     <button type="button" class="button button-muted" id="refreshResults">Refresh</button>
                 </div>
                 <div id="resultsNotice" class="notice error" role="alert" hidden></div>
-                <div class="table-wrap"><table><thead><tr><th>Media</th><th>Type</th><th>Submitted</th><th>Status</th><th>Detection details</th><th>Confirmed violations</th><th>Annotated image</th><th>Report</th><th>Actions</th></tr></thead><tbody id="resultsTable"><tr><td colspan="9">Loading saved reports...</td></tr></tbody></table></div>
+                <div id="resultsList" class="previous-reports-list" aria-live="polite">
+                    <section class="report-outcome-section" id="needsReviewSection"><div class="reports-section-heading"><h2>Needs Review</h2><span class="report-count" id="needsReviewCount"></span></div><div class="report-table-scroll"><table class="report-table"><thead><tr><th>Media / Filename</th><th>Media Type</th><th>Date &amp; Time</th><th>Final Status</th><th>Confirmed Missing PPE</th><th>Annotated Preview</th><th>Actions</th></tr></thead><tbody id="needsReviewRows"></tbody></table></div></section>
+                    <section class="report-outcome-section" id="confirmedReportsSection"><div class="reports-section-heading"><h2>Confirmed Violations</h2><span class="report-count" id="confirmedReportsCount"></span></div><div class="report-table-scroll"><table class="report-table"><thead><tr><th>Media / Filename</th><th>Media Type</th><th>Date &amp; Time</th><th>Final Status</th><th>Confirmed Missing PPE</th><th>Annotated Preview</th><th>Actions</th></tr></thead><tbody id="confirmedReportsRows"></tbody></table></div></section>
+                    <section class="report-outcome-section" id="noViolationSection"><div class="reports-section-heading"><h2>No Violation</h2><span class="report-count" id="noViolationCount"></span></div><div class="report-table-scroll"><table class="report-table"><thead><tr><th>Media / Filename</th><th>Media Type</th><th>Date &amp; Time</th><th>Final Status</th><th>Confirmed Missing PPE</th><th>Annotated Preview</th><th>Actions</th></tr></thead><tbody id="noViolationRows"></tbody></table></div></section>
+                </div>
                 <div class="report-pagination" aria-label="Saved analysis pages"><button type="button" class="button button-muted button-small" id="resultsPrevious" disabled>Previous</button><span id="resultsPageStatus" class="muted-copy">Loading records…</span><button type="button" class="button button-muted button-small" id="resultsNext" disabled>Next</button></div>
                 <div id="resultsEmpty" class="empty-state" hidden><span class="empty-mark">-</span><h2>No report records</h2><p>No saved analyses match these filters. Upload media to create a reportable record.</p><a class="button button-primary" href="/upload">Upload media</a><button type="button" class="button button-muted" id="retryResults" hidden>Retry loading reports</button></div>
             </section>
         </main>
     </div>
+    <dialog id="assessmentReviewModal" class="review-dialog" aria-labelledby="assessmentReviewTitle">
+        <form id="assessmentReviewForm">
+            <div class="review-dialog-heading"><div><p class="kicker">AUTHORIZED REVIEW</p><h2 id="assessmentReviewTitle">Review PPE assessment</h2></div><button type="button" class="button button-quiet" id="closeAssessmentReview" aria-label="Close review dialog">Close</button></div>
+            <p id="assessmentReviewMediaName" class="muted-copy"></p>
+            <div id="assessmentReviewEvidence" class="assessment-review-evidence"></div>
+            <div id="assessmentReviewViolationFields" class="review-violation-fields" hidden>
+                <label>Person<select id="assessmentReviewPerson" required></select></label>
+                <label>Missing PPE<select id="assessmentReviewItem" required></select></label>
+            </div>
+            <label id="assessmentReviewNotesLabel" hidden>Review notes<textarea id="assessmentReviewNotes" rows="3" maxlength="2000" placeholder="Add a brief review note."></textarea></label>
+            <p id="assessmentReviewNotice" class="notice error" role="alert" hidden></p>
+            <div id="assessmentReviewHistory" class="assessment-review-history"></div>
+            <div class="review-dialog-actions"><button type="button" class="button button-muted" id="cancelAssessmentReview">Close</button><button type="button" class="button button-muted" id="markNoViolationReview">Mark No Violation</button><button type="button" class="button button-primary" id="confirmViolationReview">Confirm Violation</button><button type="button" class="button button-primary" id="saveAssessmentReview" hidden>Save decision</button></div>
+        </form>
+    </dialog>
 </body>
 </html>

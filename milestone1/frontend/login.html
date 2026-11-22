@@ -370,13 +370,13 @@
 
             if (!firebaseConfig.apiKey || firebaseConfig.apiKey === "YOUR_FIREBASE_API_KEY") {
                 showError(
-                    "Firebase is not configured. Please update frontend/firebase-config.json " +
-                    "with your Firebase project credentials."
+                    "Firebase is not configured. Set FIREBASE_WEB_API_KEY, " +
+                    "FIREBASE_AUTH_DOMAIN, and FIREBASE_PROJECT_ID on the server."
                 );
                 return;
             }
         } catch (err) {
-            showError("Failed to load Firebase configuration. Check that firebase-config.json exists.");
+            showError("Failed to load Firebase configuration. Check the server's Firebase Web SDK settings.");
             return;
         }
 

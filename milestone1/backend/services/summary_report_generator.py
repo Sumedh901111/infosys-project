@@ -207,6 +207,20 @@ def generate_workplace_summary_pdf(summary: dict) -> bytes:
         violation_rows.append([Paragraph(note, styles["muted"]), Paragraph("0", styles["cell"])])
     story.append(_table(violation_rows, [4.6 * inch, 2.42 * inch]))
 
+    story.append(Paragraph("Assessment outcomes", styles["section"]))
+    outcome_labels = {
+        "confirmed_violation": "Confirmed Violation",
+        "no_violation": "No Violation",
+        "needs_review": "Needs Review (excluded from both final outcomes)",
+    }
+    outcome_counts = {item.get("outcome"): item.get("count", 0) for item in (summary.get("assessment_outcome_distribution") or [])}
+    outcome_rows = [[Paragraph("Outcome", styles["header"]), Paragraph("Completed assessments", styles["header"])]]
+    outcome_rows.extend([
+        [Paragraph(outcome_labels[outcome], styles["cell"]), Paragraph(_number(outcome_counts.get(outcome)), styles["cell"])]
+        for outcome in ("confirmed_violation", "no_violation", "needs_review")
+    ])
+    story.append(_table(outcome_rows, [4.6 * inch, 2.42 * inch]))
+
     story.append(Paragraph("Analysis history", styles["section"]))
     monthly_counts: dict[str, int] = defaultdict(int)
     for item in summary.get("activity") or []:

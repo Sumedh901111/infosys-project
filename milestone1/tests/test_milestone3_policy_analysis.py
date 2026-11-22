@@ -950,7 +950,7 @@ def test_insufficient_evidence_preserved_never_converted_to_violation():
     assert len(result["violation_details"]) == 0
 
 
-def test_valid_low_confidence_positive_detection_is_safe_not_missing():
+def test_low_confidence_positive_detection_is_inconclusive_not_safe_or_missing():
     from backend.services import safety_rules
 
     result = safety_rules.evaluate_safety([
@@ -958,8 +958,9 @@ def test_valid_low_confidence_positive_detection_is_safe_not_missing():
         {"class_name": "helmet", "confidence": .25, "bbox_xyxy": [20, 10, 50, 40]},
     ])
     helmet = next(item for item in result["person_assessments"][0]["all_supported_items"] if item["item"] == "helmet")
-    assert helmet["status"] == "present"
-    assert helmet["positive_evidence"][0]["confidence"] == .25
+    assert helmet["status"] == "insufficient_evidence"
+    assert helmet["positive_evidence"] == []
+    assert helmet["below_threshold_evidence"][0]["confidence"] == .25
     assert result["violation_details"] == []
 
 

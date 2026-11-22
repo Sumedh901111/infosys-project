@@ -6,10 +6,10 @@
     <meta name="theme-color" content="#f3f6fa">
     <title>Violation Monitoring | VigilantAI</title>
     <link rel="stylesheet" href="/style.css?v=20261018-2">
-    <link rel="stylesheet" href="/enterprise.css?v=20261119-5">
+    <link rel="stylesheet" href="/enterprise.css?v=20261122-1">
     <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.8/dist/chart.umd.min.js" defer></script>
     <script src="/auth.js?v=20261102-1" defer></script>
-    <script src="/app.js?v=20261119-8" defer></script>
+    <script src="/app.js?v=20261122-1" defer></script>
 </head>
 <body data-page="violations">
     <div class="app-shell">
@@ -43,7 +43,7 @@
 
             <!-- Summary KPIs -->
             <section class="metric-grid violations-kpi-grid safety-kpi-grid" aria-label="Violation summary indicators" aria-live="polite">
-                <article class="metric safety-kpi">
+                <button type="button" class="metric safety-kpi violation-kpi" data-violation-status="all" aria-pressed="true" aria-controls="violationsTablePanel">
                     <span class="safety-kpi-title">
                         <i class="safety-kpi-icon icon-red" aria-hidden="true">
                             <svg viewBox="0 0 24 24"><path d="M12 9v4M12 17h.01M10.29 3.86 1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0z"/></svg>
@@ -51,10 +51,10 @@
                         Total Violations
                     </span>
                     <strong id="metricTotalViolations">--</strong>
-                    <small>Confirmed non-compliant detections</small>
-                </article>
+                    <small>Confirmed records · View all</small>
+                </button>
 
-                <article class="metric safety-kpi">
+                <button type="button" class="metric safety-kpi violation-kpi" data-violation-status="pending" aria-pressed="false" aria-controls="violationsTablePanel">
                     <span class="safety-kpi-title">
                         <i class="safety-kpi-icon icon-amber" aria-hidden="true">
                             <svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="10"/><polyline points="12 6 12 12 16 14"/></svg>
@@ -62,10 +62,10 @@
                         Pending Review
                     </span>
                     <strong id="metricPendingViolations">--</strong>
-                    <small>Awaiting supervisor or safety review</small>
-                </article>
+                    <small>Awaiting supervisor review</small>
+                </button>
 
-                <article class="metric safety-kpi">
+                <button type="button" class="metric safety-kpi violation-kpi" data-violation-status="reviewed" aria-pressed="false" aria-controls="violationsTablePanel">
                     <span class="safety-kpi-title">
                         <i class="safety-kpi-icon icon-blue" aria-hidden="true">
                             <svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="10"/><line x1="12" y1="8" x2="12" y2="12"/><line x1="12" y1="16" x2="12.01" y2="16"/></svg>
@@ -74,9 +74,9 @@
                     </span>
                     <strong id="metricReviewedViolations">--</strong>
                     <small>Under active inspection</small>
-                </article>
+                </button>
 
-                <article class="metric safety-kpi">
+                <button type="button" class="metric safety-kpi violation-kpi" data-violation-status="resolved" aria-pressed="false" aria-controls="violationsTablePanel">
                     <span class="safety-kpi-title">
                         <i class="safety-kpi-icon icon-green" aria-hidden="true">
                             <svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="m8 12 2.5 2.5L16 9"/></svg>
@@ -84,8 +84,8 @@
                         Resolved Violations
                     </span>
                     <strong id="metricResolvedViolations">--</strong>
-                    <small>Corrective action taken &amp; closed</small>
-                </article>
+                    <small>Corrective action completed</small>
+                </button>
 
                 <article class="metric safety-kpi">
                     <span class="safety-kpi-title">
@@ -272,7 +272,15 @@
             </section>
 
             <!-- Violations Table -->
-            <section class="panel table-panel" aria-label="Violations list">
+            <section class="panel table-panel" id="violationsTablePanel" aria-label="Violations list" tabindex="-1">
+                <div class="violations-table-heading">
+                    <div>
+                        <p class="kicker">ACTION QUEUE</p>
+                        <h2>Recorded violations</h2>
+                        <p class="muted-copy">Review each saved finding, its evidence, and its resolution history.</p>
+                    </div>
+                    <span class="records-live-indicator"><i aria-hidden="true"></i> Live database records</span>
+                </div>
                 <div class="table-wrap">
                     <table class="violations-table">
                         <thead>
