@@ -5,13 +5,13 @@ const MAX_FILE_SIZE = 50 * 1024 * 1024;
 const IMAGE_EXTENSIONS = new Set(["jpg", "jpeg", "png", "webp"]);
 const VIDEO_EXTENSIONS = new Set(["mp4", "mov", "avi"]);
 const APPLICATION_NAVIGATION = [
-    { key: "dashboard", label: "Dashboard", href: "/", icon: "<rect x='3' y='3' width='7' height='7' rx='1'/><rect x='14' y='3' width='7' height='5' rx='1'/><rect x='14' y='11' width='7' height='10' rx='1'/><rect x='3' y='13' width='7' height='8' rx='1'/>" },
+    { key: "home", label: "Home", href: "/", icon: "<path d='m3 10 9-7 9 7v10a1 1 0 0 1-1 1h-6v-7h-4v7H4a1 1 0 0 1-1-1z'/>" },
+    { key: "dashboard", label: "Dashboard", href: "/dashboard", icon: "<rect x='3' y='3' width='7' height='7' rx='1'/><rect x='14' y='3' width='7' height='5' rx='1'/><rect x='14' y='11' width='7' height='10' rx='1'/><rect x='3' y='13' width='7' height='8' rx='1'/>" },
     { key: "ppe-monitoring", label: "PPE Monitoring", href: "/workflow", icon: "<path d='M12 3 20 6v5c0 5-3.4 8.3-8 10-4.6-1.7-8-5-8-10V6l8-3Z'/><path d='m9 12 2 2 4-4'/>" },
     { key: "violations", label: "Violation Monitoring", href: "/violations", icon: "<path d='M12 9v4M12 17h.01M10.29 3.86 1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0z'/>" },
     { key: "safety-assistant", label: "Safety Assistant", href: "/safety-assistant", icon: "<path d='M12 3 4 6v5c0 5 3.4 8.5 8 10 4.6-1.5 8-5 8-10V6l-8-3Z'/><path d='M8 12h8M12 8v8'/>" },
     { key: "upload", label: "Upload Media", href: "/upload", icon: "<path d='M12 16V4'/><path d='m7 9 5-5 5 5'/><path d='M4 16v4h16v-4'/>" },
     { key: "reports", label: "Reports", href: "/reports.html", icon: "<path d='M7 3h7l5 5v13H7z'/><path d='M14 3v6h6M10 13h6M10 17h6'/>" },
-    { key: "analytics", label: "Analytics", href: "/analytics", icon: "<path d='M4 19V9M10 19V5M16 19v-7M22 19H2'/>" },
     { key: "documents", label: "Document Intelligence", href: "/documents#document-intelligence", icon: "<path d='M7 3h7l5 5v13H7z'/><path d='M14 3v6h6M10 13h6M10 17h6'/>" },
     { key: "repositories", label: "Document Repositories", href: "/documents#repositories", icon: "<path d='M3 7h7l2 2h9v10H3z'/><path d='M3 7V5h7l2 2'/>" },
     { key: "knowledge", label: "Knowledge Base", href: "/knowledge", icon: "<circle cx='10.5' cy='10.5' r='6.5'/><path d='m16 16 5 5M8 10h5M8 13h3'/>" },
@@ -42,7 +42,8 @@ function makeElement(tagName, className, text) {
 }
 
 function getActiveNavigationKey() {
-    if (pageName === "home") return "dashboard";
+    if (pageName === "home") return "home";
+    if (pageName === "dashboard" || pageName === "analytics") return "dashboard";
     if (pageName === "workflow") return "ppe-monitoring";
     if (pageName === "violations") return "violations";
     if (pageName === "documents") return window.location.hash === "#repositories" ? "repositories" : "documents";
@@ -521,7 +522,7 @@ function initHomePage() {
         const button = event.currentTarget;
         button.disabled = true;
         button.textContent = "Refreshing…";
-        await Promise.allSettled([loadDashboardMetrics(), loadLatestSavedAnalysis()]);
+        await Promise.allSettled([refreshSystemStatus(), loadRecentActivity()]);
         button.disabled = false;
         button.textContent = "Refresh data";
     });
@@ -533,39 +534,41 @@ function initHomePage() {
         }, { once: true });
     }
 
+    loadRecentActivity();
+    window.addEventListener("focus", loadRecentActivity);
+    window.addEventListener("storage", (event) => {
+        if (event.key === "vigilantai-analysis-updated") loadRecentActivity();
+    });
+    if ("BroadcastChannel" in window) {
+        const activityChannel = new BroadcastChannel("vigilantai-analytics");
+        activityChannel.addEventListener("message", (event) => {
+            if (event.data?.type === "analysis-saved") loadRecentActivity();
+        });
+    }
+}
+
+async function loadRecentActivity() {
     const tableBody = document.getElementById("recentActivity");
     const emptyState = document.getElementById("recentEmpty");
     const table = document.querySelector(".activity-panel .table-wrap");
-    loadLatestSavedAnalysis();
-    loadDashboardMetrics();
-    window.addEventListener("vigilantai-violation-resolution-updated", loadDashboardMetrics);
-    window.addEventListener("focus", loadDashboardMetrics);
-    window.addEventListener("storage", (event) => {
-        if (["vigilantai-violation-resolution-updated", "vigilantai-analysis-updated"].includes(event.key)) loadDashboardMetrics();
-    });
-    if ("BroadcastChannel" in window) {
-        const resolutionChannel = new BroadcastChannel("vigilantai-analytics");
-        resolutionChannel.addEventListener("message", (event) => {
-            if (["violation-resolution-updated", "analysis-saved"].includes(event.data?.type)) loadDashboardMetrics();
-        });
-    }
     if (!tableBody || !emptyState) return;
 
-    requestJson("/api/results?limit=5")
-        .then(({ items }) => {
-            if (!items.length) {
-                if (table) table.hidden = true;
-                emptyState.hidden = false;
-                return;
-            }
-            tableBody.replaceChildren(...items.map((record) => createActivityRow(record)));
-        })
-        .catch(() => {
+    try {
+        const { items = [] } = await requestJson("/api/results?limit=5");
+        if (!items.length) {
             if (table) table.hidden = true;
             emptyState.hidden = false;
-            emptyState.querySelector("strong").textContent = "Activity could not be loaded";
-            emptyState.querySelector("p").textContent = "Check the API connection and refresh this page.";
-        });
+            return;
+        }
+        if (table) table.hidden = false;
+        emptyState.hidden = true;
+        tableBody.replaceChildren(...items.slice(0, 5).map((record) => createActivityRow(record)));
+    } catch {
+        if (table) table.hidden = true;
+        emptyState.hidden = false;
+        emptyState.querySelector("strong").textContent = "Activity could not be loaded";
+        emptyState.querySelector("p").textContent = "Check the API connection and refresh this page.";
+    }
 }
 
 async function loadLatestSavedAnalysis() {
@@ -694,209 +697,6 @@ function renderLatestSavedAnalysis(container, record) {
     layout.append(preview, details);
     container.replaceChildren(layout);
     revokeDetachedMediaUrls();
-}
-
-async function loadDashboardMetrics() {
-    const [analyticsResult] = await Promise.allSettled([requestJson("/api/analytics")]);
-    const analytics = analyticsResult.status === "fulfilled" ? analyticsResult.value : null;
-    const values = {
-        homeAnalyses: analytics?.completed_analyses,
-        homeViolations: analytics?.confirmed_violation_count,
-        homeNoViolation: analytics?.no_violation_analysis_count,
-        homeNeedsReview: analytics?.needs_review_analysis_count,
-        homePendingViolations: analytics?.pending_violation_count === undefined
-            ? "Unavailable pending resolution"
-            : `${analytics.pending_violation_count} pending resolution`,
-        homeResolvedViolations: analytics?.resolution_tracking_available ? (analytics.resolved_violation_count ?? 0) : "Unavailable",
-        homeCompliance: analytics?.configured_ppe_score_percent === null || analytics?.configured_ppe_score_percent === undefined
-            ? "No scored people"
-            : `${analytics.configured_ppe_score_percent}%`,
-    };
-    Object.entries(values).forEach(([id, value]) => {
-        const element = document.getElementById(id);
-        if (element) element.textContent = value === null || value === undefined ? "Unavailable" : String(value);
-    });
-    const resolutionContext = document.getElementById("homeResolutionContext");
-    const resolutionProgress = document.getElementById("homeResolutionProgress");
-    if (resolutionContext && resolutionProgress) {
-        const resolved = Number(analytics?.resolved_violation_count || 0);
-        const total = Number(analytics?.confirmed_violation_count || 0);
-        const percentage = Number(analytics?.resolution_percentage || 0);
-        resolutionContext.textContent = total
-            ? `${percentage}% of ${total} confirmed violations`
-            : "No confirmed violations yet";
-        resolutionProgress.style.width = `${Math.max(0, Math.min(100, percentage))}%`;
-        resolutionProgress.parentElement?.setAttribute("aria-valuenow", String(Math.max(0, Math.min(100, percentage))));
-        resolutionProgress.parentElement?.setAttribute("aria-label", `${resolved} of ${total} violations resolved`);
-    }
-    const notice = document.getElementById("dashboardMetricsNotice");
-    if (notice && analyticsResult.status === "rejected") {
-        notice.hidden = false;
-        notice.textContent = "Saved workplace metrics could not be loaded from the API.";
-    } else if (notice) {
-        notice.hidden = true;
-    }
-    if (analytics) renderDashboardCharts(analytics);
-    else setDashboardChartFailure("Saved analysis charts could not be loaded. Check the API connection and refresh.");
-}
-
-const dashboardChartInstances = new Map();
-
-function renderDashboardCharts(analytics) {
-    const chartNotice = document.getElementById("dashboardChartNotice");
-    const palette = ["#245ea8", "#087f8c", "#20856a", "#6d5bd0", "#37a0bc"];
-    const categoryColors = { helmet: "#245ea8", vest: "#087f8c", gloves: "#20856a", boots: "#6d5bd0", goggles: "#37a0bc" };
-    const colorForCategory = (label, index) => {
-        const category = String(label || "").toLowerCase().replace(/^missing\s+/, "").replace(/^safety\s+/, "");
-        return categoryColors[category] || palette[index % palette.length];
-    };
-    const chartSpecs = [
-        {
-            key: "Ppe",
-            rows: analytics.ppe_class_distribution || [],
-            type: "bar",
-            color: (analytics.ppe_class_distribution || []).map((row, index) => colorForCategory(row.label, index)),
-            label: "Detections",
-            context: `${analytics.ppe_detection_count || 0} PPE detections across ${analytics.completed_analyses || 0} completed analyses`,
-            empty: "No saved PPE detections yet.",
-        },
-        {
-            key: "Violation",
-            rows: analytics.violation_distribution || [],
-            type: "bar",
-            color: (analytics.violation_distribution || []).map((row, index) => colorForCategory(row.label, index)),
-            label: "Confirmed violations",
-            context: analytics.assessed_analyses_count > 0
-        ? `${analytics.confirmed_violation_count || 0} unique confirmed records across ${analytics.assessed_analyses_count || 0} assessments`
-                : "No saved safety assessments are available.",
-            empty: analytics.assessed_analyses_count > 0
-                ? "No confirmed PPE violations in saved assessments."
-                : "No saved safety assessments are available.",
-        },
-        {
-            key: "Outcome",
-            rows: (analytics.assessment_outcome_distribution || []).map((row) => ({
-                label: ({ confirmed_violation: "Confirmed Violation", no_violation: "No Violation", needs_review: "Needs Review" })[row.outcome] || row.outcome,
-                count: row.count,
-                outcome: row.outcome,
-            })),
-            type: "doughnut",
-            color: ["#c74352", "#20856a", "#d28a18"],
-            label: "Completed assessments",
-            context: `${analytics.completed_analyses || 0} completed analyses · Needs Review is excluded from both final outcomes`,
-            empty: "No completed assessment outcomes yet.",
-        },
-        {
-            key: "History",
-            rows: analytics.activity || [],
-            type: "line",
-            color: "#0f9d8a",
-            label: "Completed analyses",
-            context: `${analytics.completed_analyses || 0} completed analyses · dates shown where records exist`,
-            empty: "No completed analyses recorded yet.",
-        },
-    ];
-
-    chartSpecs.forEach((spec) => {
-        const canvas = document.getElementById(`dashboard${spec.key}Chart`);
-        const empty = document.getElementById(`dashboard${spec.key}Empty`);
-        const context = document.getElementById(`dashboard${spec.key}Context`);
-        if (!canvas || !empty || !context) return;
-        dashboardChartInstances.get(spec.key)?.destroy();
-        dashboardChartInstances.delete(spec.key);
-        context.textContent = spec.context;
-        const rows = spec.rows.filter((row) => Number(row.count) > 0);
-        if (!rows.length) {
-            canvas.hidden = true;
-            empty.textContent = spec.empty;
-            empty.hidden = false;
-            return;
-        }
-        if (!window.Chart) {
-            canvas.hidden = true;
-            empty.textContent = "Charts are unavailable because the chart library could not load.";
-            empty.hidden = false;
-            if (chartNotice) {
-                chartNotice.hidden = false;
-                chartNotice.textContent = "Chart visuals could not load. Check the network connection to the chart library and refresh.";
-            }
-            return;
-        }
-        empty.hidden = true;
-        canvas.hidden = false;
-        const isLine = spec.type === "line";
-        const isDonut = spec.type === "doughnut";
-        const color = spec.key === "History" ? [spec.color] : spec.key === "Outcome"
-            ? rows.map((row) => ({ "Confirmed Violation": "#c74352", "No Violation": "#20856a", "Needs Review": "#d28a18" })[row.label] || "#245ea8")
-            : rows.map((row, index) => colorForCategory(row.label, index));
-        const dataset = {
-            label: spec.label,
-            data: rows.map((row) => row.count),
-            backgroundColor: isLine ? "rgba(31, 100, 163, 0.12)" : color.length > 1 ? color : color[0],
-            borderColor: isLine ? "#1f64a3" : color.length > 1 ? "#ffffff" : color[0],
-            borderWidth: color.length > 1 ? 1 : 2,
-            borderRadius: isLine || isDonut ? 0 : 6,
-            hoverBorderWidth: 2,
-        };
-        if (isLine) {
-            dataset.fill = true;
-            dataset.tension = 0.24;
-            dataset.pointRadius = 4;
-            dataset.pointHoverRadius = 6;
-            dataset.pointBackgroundColor = "#0f9d8a";
-            dataset.borderColor = "#0f9d8a";
-            dataset.backgroundColor = "rgba(15, 157, 138, 0.14)";
-        }
-        dashboardChartInstances.set(spec.key, new Chart(canvas, {
-            type: spec.type,
-            data: { labels: rows.map((row) => row.label || row.date), datasets: [dataset] },
-            options: {
-                responsive: true,
-                maintainAspectRatio: false,
-                onHover: (event, elements) => { if (event.native) event.native.target.style.cursor = ["Violation", "Outcome"].includes(spec.key) && elements.length ? "pointer" : "default"; },
-                onClick: (_event, elements) => {
-                    if (!elements.length) return;
-                    const row = rows[elements[0].index];
-                    if (spec.key === "Outcome" && row.outcome) {
-                        window.location.href = `/reports.html?outcome=${encodeURIComponent(row.outcome)}`;
-                    } else if (spec.key === "Violation") {
-                        const category = String(row.label || "").toLowerCase().replace(/^missing\s+/, "");
-                        if (["helmet", "vest", "gloves", "goggles", "boots"].includes(category)) {
-                            window.location.href = `/reports.html?violations=true&violation_category=${encodeURIComponent(category)}`;
-                        }
-                    }
-                },
-                plugins: {
-                    legend: { display: isDonut, position: "bottom" },
-                    tooltip: { callbacks: { label: (item) => `${item.dataset.label}: ${item.parsed.y ?? item.parsed}` } },
-                },
-                scales: isDonut ? undefined : {
-                    x: { ticks: { color: "#53657c", maxRotation: 0, autoSkip: true, font: { size: 12 } }, grid: { display: false } },
-                    y: { beginAtZero: true, ticks: { color: "#53657c", precision: 0, font: { size: 12 } }, grid: { color: "rgba(101, 117, 139, 0.14)" } },
-                },
-            },
-        }));
-    });
-    if (chartNotice && window.Chart) chartNotice.hidden = true;
-}
-
-function setDashboardChartFailure(message) {
-    const notice = document.getElementById("dashboardChartNotice");
-    if (notice) {
-        notice.hidden = false;
-        notice.textContent = message;
-    }
-    ["Ppe", "Violation", "History"].forEach((key) => {
-        const canvas = document.getElementById(`dashboard${key}Chart`);
-        const empty = document.getElementById(`dashboard${key}Empty`);
-        const context = document.getElementById(`dashboard${key}Context`);
-        if (canvas) canvas.hidden = true;
-        if (empty) {
-            empty.textContent = "Analysis data is unavailable.";
-            empty.hidden = false;
-        }
-        if (context) context.textContent = "Could not load saved records.";
-    });
 }
 
 function createActivityRow(record) {
@@ -2588,8 +2388,8 @@ async function initAnalyticsPage() {
     if (!refreshButton || !applyButton) return;
 
     const chartInstances = new Map();
-    const palette = ["#2563eb", "#0f9d8a", "#f59e0b", "#8b5cf6", "#e84a72"];
-    const categoryColors = { helmet: "#2563eb", vest: "#0f9d8a", gloves: "#f59e0b", boots: "#8b5cf6", goggles: "#e84a72" };
+    const palette = ["#2d6fb4", "#1683a0", "#248866", "#705fc0", "#c18719", "#d95363"];
+    const categoryColors = { helmet: "#2d6fb4", vest: "#1683a0", gloves: "#248866", boots: "#705fc0", goggles: "#c18719" };
     const colorForCategory = (label) => {
         const category = String(label || "").toLowerCase().replace(/^missing\s+/, "").replace(/^safety\s+/, "");
         return categoryColors[category] || palette[0];
@@ -2784,7 +2584,7 @@ async function initAnalyticsPage() {
                 "class",
                 data.ppe_class_distribution.map((item) => item.label),
                 data.ppe_class_distribution.map((item) => item.count),
-                "bar",
+                "doughnut",
                 chartContext(data, `${data.ppe_detection_count} PPE detections across ${completedContext}`),
                 "No matching saved PPE detections for these filters.",
                 data.ppe_class_distribution.map((item) => colorForCategory(item.label)),
@@ -2866,20 +2666,32 @@ async function initAnalyticsPage() {
         control.addEventListener("change", load);
     });
     applyButton.addEventListener("click", load);
-    refreshButton.addEventListener("click", load);
+    refreshButton.addEventListener("click", async () => {
+        await Promise.allSettled([load(), loadLatestSavedAnalysis()]);
+    });
     document.addEventListener("visibilitychange", () => {
         if (!document.hidden) load();
     });
-    window.addEventListener("focus", load);
+    window.addEventListener("focus", () => {
+        load();
+        loadLatestSavedAnalysis();
+    });
     if ("BroadcastChannel" in window) {
         const channel = new BroadcastChannel("vigilantai-analytics");
         channel.addEventListener("message", (event) => {
-            if (["analysis-saved", "violation-resolution-updated"].includes(event.data?.type)) load();
+            if (["analysis-saved", "violation-resolution-updated"].includes(event.data?.type)) {
+                load();
+                loadLatestSavedAnalysis();
+            }
         });
     }
     window.addEventListener("storage", (event) => {
-        if (event.key === "vigilantai-analysis-updated") load();
+        if (event.key === "vigilantai-analysis-updated") {
+            load();
+            loadLatestSavedAnalysis();
+        }
     });
+    await loadLatestSavedAnalysis();
     await load();
 }
 
@@ -4272,7 +4084,7 @@ async function initViolationMonitoringPage() {
                         datasets: [{
                             label: "Violations",
                             data: items.map((i) => i.count),
-                            backgroundColor: ["#245ea8", "#087f8c", "#20856a", "#6d5bd0", "#37a0bc"],
+                            backgroundColor: ["#2d6fb4", "#1683a0", "#248866", "#705fc0", "#c18719", "#d95363"],
                             borderRadius: 7,
                             borderSkipped: false,
                         }],
@@ -4329,8 +4141,8 @@ async function initViolationMonitoringPage() {
                         datasets: [{
                             label: "Violations",
                             data: zones.map((zone) => zone.count),
-                            backgroundColor: "rgba(36, 94, 168, .86)",
-                            hoverBackgroundColor: "#087f8c",
+                            backgroundColor: "rgba(45, 111, 180, .84)",
+                            hoverBackgroundColor: "#1683a0",
                             borderRadius: 7,
                             borderSkipped: false,
                         }],
@@ -5009,7 +4821,7 @@ async function startApplication() {
     if (pageName === "workflow") initWorkflowPage();
     if (pageName === "violations") initViolationMonitoringPage();
     if (pageName === "results" || pageName === "reports") initRowReportsPage();
-    if (pageName === "analytics") initAnalyticsPage();
+    if (pageName === "dashboard" || pageName === "analytics") initAnalyticsPage();
     if (pageName === "analysis-detail") initAnalysisDetailPage();
     if (pageName === "settings") initSettingsPage();
     if (pageName === "safety-assistant") initSafetyAssistantPage();

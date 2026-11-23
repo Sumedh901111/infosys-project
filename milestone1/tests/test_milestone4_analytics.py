@@ -152,16 +152,16 @@ def test_dashboard_and_analytics_surfaces_expose_requested_saved_record_views():
     from pathlib import Path
 
     frontend = Path(__file__).resolve().parents[1] / "frontend"
-    dashboard = (frontend / "index.html").read_text(encoding="utf-8")
-    analytics = (frontend / "analytics.html").read_text(encoding="utf-8")
+    home = (frontend / "index.html").read_text(encoding="utf-8")
+    dashboard = (frontend / "analytics.html").read_text(encoding="utf-8")
     app_script = (frontend / "app.js").read_text(encoding="utf-8")
 
     for element_id in ("homeAnalyses", "homeViolations", "homeResolvedViolations", "homeCompliance"):
-        assert f'id="{element_id}"' in dashboard
-    assert dashboard.count('class="quick-action-card"') == 4
-    for chart_id in ("dashboardPpeChart", "dashboardViolationChart", "dashboardHistoryChart"):
+        assert f'id="{element_id}"' not in home
+    assert home.count('class="quick-action-card ') == 4
+    for chart_id in ("classChart", "confirmedPpeChart", "outcomeChart", "activityChart"):
         assert f'id="{chart_id}"' in dashboard
     for element_id in ("metricAnalyses", "metricConfirmedViolations", "metricResolvedViolations", "metricCompliance", "metricPeople", "metricAssessments", "metricDocuments"):
-        assert f'id="{element_id}"' in analytics
-    assert 'id="confirmedPpeChart"' in analytics
+        assert f'id="{element_id}"' in dashboard
+    assert 'id="confirmedPpeChart"' in dashboard
     assert 'requestJson("/api/knowledge/stats")' in app_script

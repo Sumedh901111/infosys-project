@@ -263,7 +263,8 @@ def test_authenticated_violation_routes_are_owner_scoped(monkeypatch, tmp_path):
 
 def test_dashboard_reports_and_analysis_detail_expose_resolution_workflow():
     frontend = Path(__file__).resolve().parents[1] / "frontend"
-    dashboard = (frontend / "index.html").read_text(encoding="utf-8")
+    home = (frontend / "index.html").read_text(encoding="utf-8")
+    dashboard = (frontend / "analytics.html").read_text(encoding="utf-8")
     reports = (frontend / "reports.html").read_text(encoding="utf-8")
     analytics = (frontend / "analytics.html").read_text(encoding="utf-8")
     app_script = (frontend / "app.js").read_text(encoding="utf-8")
@@ -271,11 +272,11 @@ def test_dashboard_reports_and_analysis_detail_expose_resolution_workflow():
 
     assert 'href="/reports.html?violations=true"' in dashboard
     assert 'href="/reports.html?violations=true"' in analytics
-    assert dashboard.count('class="metric safety-kpi safety-kpi-link"') == 6
-    assert 'id="homeResolutionProgress"' in dashboard
-    assert 'id="homeNoViolation"' in dashboard
-    assert 'id="homeNeedsReview"' in dashboard
-    assert 'id="dashboardOutcomeChart"' in dashboard
+    assert dashboard.count('class="metric safety-kpi safety-kpi-link"') == 3
+    assert 'id="homeResolutionProgress"' not in home
+    assert 'id="metricNoViolation"' in dashboard
+    assert 'id="metricNeedsReview"' in dashboard
+    assert 'id="outcomeChart"' in dashboard
     assert 'id="filterResolutionStatus"' in reports
     assert 'id="filterViolationCategory"' in reports
     assert 'id="resultsPrevious"' in reports

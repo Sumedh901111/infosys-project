@@ -222,6 +222,10 @@ def test_analytics_page_sections_removed():
     response = client.get("/analytics")
     assert response.status_code == 200
     html = response.text
+    dashboard_response = client.get("/dashboard")
+    assert dashboard_response.status_code == 200
+    assert "<h1>Dashboard</h1>" in dashboard_response.text
+    assert 'data-page="dashboard"' in dashboard_response.text
 
     # Unwanted sections that must be completely removed
     assert "Person-Level Scores" not in html

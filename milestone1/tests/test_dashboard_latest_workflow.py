@@ -2,7 +2,8 @@ from pathlib import Path
 
 
 FRONTEND = Path(__file__).resolve().parents[1] / "frontend"
-DASHBOARD = (FRONTEND / "index.html").read_text(encoding="utf-8")
+HOME = (FRONTEND / "index.html").read_text(encoding="utf-8")
+DASHBOARD = (FRONTEND / "analytics.html").read_text(encoding="utf-8")
 WORKFLOW = (FRONTEND / "workflow.html").read_text(encoding="utf-8")
 APP_JS = (FRONTEND / "app.js").read_text(encoding="utf-8")
 STYLES = (FRONTEND / "enterprise.css").read_text(encoding="utf-8")
@@ -18,6 +19,8 @@ def test_dashboard_adds_only_compact_latest_saved_analysis_section():
     assert 'id="dashboardMediaType"' not in DASHBOARD
     assert "Review Required" not in DASHBOARD
     assert 'id="recentViolations"' not in DASHBOARD
+    assert 'id="latestAnalysisContent"' not in HOME
+    assert 'id="recentActivity"' in HOME
 
 
 def test_latest_analysis_uses_authenticated_saved_record_media_and_report_id():

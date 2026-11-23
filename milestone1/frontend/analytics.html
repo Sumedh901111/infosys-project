@@ -4,14 +4,14 @@
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <meta name="theme-color" content="#f3f6fa">
-    <title>Analytics | VigilantAI</title>
+    <title>Dashboard | VigilantAI</title>
     <link rel="stylesheet" href="/style.css?v=20261018-2">
-    <link rel="stylesheet" href="/enterprise.css?v=20261119-5">
+    <link rel="stylesheet" href="/enterprise.css?v=20261122-3">
     <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.8/dist/chart.umd.min.js" defer></script>
     <script src="/auth.js?v=20261102-1" defer></script>
-    <script src="/app.js?v=20261122-3" defer></script>
+    <script src="/app.js?v=20261122-5" defer></script>
 </head>
-<body data-page="analytics">
+<body data-page="dashboard">
     <div class="app-shell">
         <aside class="side-rail">
             <a class="brand" href="/" aria-label="VigilantAI overview"><span class="brand-mark">V</span><span class="brand-copy"><strong>VigilantAI</strong><small>WORKPLACE SAFETY</small></span></a>
@@ -19,7 +19,7 @@
             <div class="rail-footer"><span class="status-dot"></span><span id="railStatus">Checking system</span></div>
         </aside>
         <main class="page-main">
-            <header class="page-head"><div><p class="kicker">MEASURED FROM SAVED RECORDS</p><h1>Analytics</h1><p class="page-summary">Interactive views of persisted analyses and real model detections.</p></div><button type="button" class="button button-muted" id="refreshAnalytics">Refresh data</button></header>
+            <header class="page-head"><div><p class="kicker">WORKPLACE SAFETY / ANALYTICS OVERVIEW</p><h1>Dashboard</h1><p class="page-summary">A live overview of saved inspections, verified PPE outcomes and model detections.</p></div><button type="button" class="button button-muted" id="refreshAnalytics">Refresh data</button></header>
             <section class="panel analytics-filters" aria-label="Analytics filters">
                 <div class="analytics-filter-grid">
                     <label>Start date<input type="date" id="analyticsStartDate"></label>
@@ -39,6 +39,18 @@
                 <a class="metric safety-kpi safety-kpi-link" href="/reports.html?outcome=no_violation"><span class="safety-kpi-title">No Violation</span><strong id="metricNoViolation">--</strong><small>All configured PPE verified present</small></a>
                 <a class="metric safety-kpi safety-kpi-link" href="/reports.html?outcome=needs_review"><span class="safety-kpi-title">Needs Review</span><strong id="metricNeedsReview">--</strong><small>Not counted in either final outcome</small></a>
                 <article class="metric safety-kpi"><span class="safety-kpi-title"><i class="safety-kpi-icon icon-teal" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M12 3 20 6v5c0 5-3.4 8.3-8 10-4.6-1.7-8-5-8-10V6z"/><path d="m9 12 2 2 4-4"/></svg></i>Configured PPE score</span><strong id="metricCompliance">--</strong><small>Scored assessments; not regulatory compliance</small></article>
+            </section>
+            <section class="section-block dashboard-latest-section" aria-labelledby="latestAnalysisHeading">
+                <div class="section-heading">
+                    <div><p class="kicker">LATEST SAVED ANALYSIS</p><h2 id="latestAnalysisHeading">Latest PPE review</h2></div>
+                    <a class="text-link" href="/reports.html">All reports <span aria-hidden="true">→</span></a>
+                </div>
+                <article class="panel dashboard-latest-panel">
+                    <div id="latestAnalysisContent" class="dashboard-latest-content" role="status" aria-live="polite">
+                        <p class="dashboard-latest-placeholder">Loading latest saved analysis…</p>
+                    </div>
+                    <p id="latestAnalysisNotice" class="notice error" role="alert" hidden></p>
+                </article>
             </section>
             <section class="section-block analytics-stat-section" aria-labelledby="assessmentStatsHeading">
                 <div class="section-heading"><div class="analytics-title-group"><i class="analytics-heading-icon icon-teal" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M8 4h8M9 3h6v3H9zM6 5H4v16h16V5h-2"/><path d="m8 13 2.5 2.5L16 10"/></svg></i><div><p class="kicker">SAVED SAFETY ASSESSMENTS</p><h2 id="assessmentStatsHeading">Safety assessment statistics</h2></div></div></div>

@@ -1499,6 +1499,11 @@ def analytics_page():
     return FileResponse(FRONTEND_DIR / "analytics.html")
 
 
+@app.get("/dashboard", include_in_schema=False)
+def dashboard_page():
+    return FileResponse(FRONTEND_DIR / "analytics.html")
+
+
 @app.get("/documents", include_in_schema=False)
 def documents_page():
     return FileResponse(FRONTEND_DIR / "documents.html")
