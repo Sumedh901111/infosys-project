@@ -5,7 +5,7 @@ import re
 import sqlite3
 from uuid import uuid4
 from contextlib import contextmanager
-from datetime import datetime, timezone
+from datetime import date, datetime, timezone
 from pathlib import Path
 from typing import Iterator
 
@@ -51,6 +51,24 @@ def _legacy_workplace_department(analysis_id: str, item: str) -> str:
 
 def _normalize_violation_item(value: object) -> str:
     return re.sub(r"[^a-z0-9]+", " ", str(value or "").casefold()).strip()
+
+
+def _validate_violation_date_range(start_date: str | None, end_date: str | None) -> None:
+    if any(value and not re.fullmatch(r"\d{4}-\d{2}-\d{2}", value) for value in (start_date, end_date)):
+        raise ValueError("Dates must be valid YYYY-MM-DD values.")
+    try:
+        start = date.fromisoformat(start_date) if start_date else None
+        end = date.fromisoformat(end_date) if end_date else None
+    except (TypeError, ValueError) as error:
+        raise ValueError("Dates must be valid YYYY-MM-DD values.") from error
+    if start and end and start > end:
+        raise ValueError("From date must be on or before To date.")
+
+
+def _like_search_term(value: str) -> str:
+    """Escape SQL LIKE metacharacters so user input is searched literally."""
+    escaped = value.strip().casefold().replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+    return f"%{escaped}%"
 
 
 def _violation_identity(analysis_id: str, person_id: str, item: str) -> str:
@@ -954,6 +972,7 @@ def query_violations(
     page: int = 1,
     limit: int = 20,
 ) -> dict:
+    _validate_violation_date_range(start_date, end_date)
     conditions = []
     parameters = []
     if owner_uid is not None:
@@ -988,17 +1007,20 @@ def query_violations(
         conditions.append("substr(v.created_at, 1, 10) <= ?")
         parameters.append(end_date)
     if search and search.strip():
-        term = f"%{search.strip().lower()}%"
+        term = _like_search_term(search)
+        search_clause = (
+            "LOWER(v.violation_id) LIKE ? ESCAPE '\\' OR LOWER(v.person_id) LIKE ? ESCAPE '\\' "
+            "OR LOWER(v.item) LIKE ? ESCAPE '\\' "
+            "OR LOWER(CASE v.item WHEN 'vest' THEN 'missing safety vest' ELSE 'missing ' || v.item END) LIKE ? ESCAPE '\\' "
+            "OR LOWER(COALESCE(v.zone, '')) LIKE ? ESCAPE '\\' "
+            "OR LOWER(COALESCE(v.corrective_action, '')) LIKE ? ESCAPE '\\' "
+            "OR LOWER(COALESCE(v.remarks, '')) LIKE ? ESCAPE '\\' "
+            "OR LOWER(COALESCE(a.original_filename, '')) LIKE ? ESCAPE '\\'"
+        )
         if search.strip().casefold() == "not provided":
-            conditions.append("(v.zone IS NULL OR trim(v.zone) = '')")
-        else:
-            conditions.append(
-                "(LOWER(v.violation_id) LIKE ? OR LOWER(v.person_id) LIKE ? OR LOWER(v.item) LIKE ? "
-                "OR LOWER(COALESCE(v.zone, '')) LIKE ? "
-                "OR LOWER(COALESCE(v.corrective_action, '')) LIKE ? OR LOWER(COALESCE(v.remarks, '')) LIKE ? "
-                "OR LOWER(COALESCE(a.original_filename, '')) LIKE ?)"
-            )
-            parameters.extend([term] * 7)
+            search_clause += " OR v.zone IS NULL OR trim(v.zone) = ''"
+        conditions.append(f"({search_clause})")
+        parameters.extend([term] * 8)
 
     where_clause = " WHERE " + " AND ".join(conditions) if conditions else ""
 
@@ -1066,6 +1088,7 @@ def violation_monitoring_metrics(
     severity: str | None = None,
     search: str | None = None,
 ) -> dict:
+    _validate_violation_date_range(start_date, end_date)
     conditions = []
     parameters = []
     if owner_uid is not None:
@@ -1098,17 +1121,20 @@ def violation_monitoring_metrics(
         conditions.append("v.severity = ?")
         parameters.append(severity.title())
     if search and search.strip():
-        term = f"%{search.strip().lower()}%"
+        term = _like_search_term(search)
+        search_clause = (
+            "LOWER(v.violation_id) LIKE ? ESCAPE '\\' OR LOWER(v.person_id) LIKE ? ESCAPE '\\' "
+            "OR LOWER(v.item) LIKE ? ESCAPE '\\' "
+            "OR LOWER(CASE v.item WHEN 'vest' THEN 'missing safety vest' ELSE 'missing ' || v.item END) LIKE ? ESCAPE '\\' "
+            "OR LOWER(COALESCE(v.zone, '')) LIKE ? ESCAPE '\\' "
+            "OR LOWER(COALESCE(v.corrective_action, '')) LIKE ? ESCAPE '\\' "
+            "OR LOWER(COALESCE(v.remarks, '')) LIKE ? ESCAPE '\\' "
+            "OR LOWER(COALESCE(a.original_filename, '')) LIKE ? ESCAPE '\\'"
+        )
         if search.strip().casefold() == "not provided":
-            conditions.append("(v.zone IS NULL OR trim(v.zone) = '')")
-        else:
-            conditions.append(
-                "(LOWER(v.violation_id) LIKE ? OR LOWER(v.person_id) LIKE ? OR LOWER(v.item) LIKE ? "
-                "OR LOWER(COALESCE(v.zone, '')) LIKE ? "
-                "OR LOWER(COALESCE(v.corrective_action, '')) LIKE ? OR LOWER(COALESCE(v.remarks, '')) LIKE ? "
-                "OR LOWER(COALESCE(a.original_filename, '')) LIKE ?)"
-            )
-            parameters.extend([term] * 7)
+            search_clause += " OR v.zone IS NULL OR trim(v.zone) = ''"
+        conditions.append(f"({search_clause})")
+        parameters.extend([term] * 8)
 
     where_clause = " WHERE " + " AND ".join(conditions) if conditions else ""
 

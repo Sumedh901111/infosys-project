@@ -49,6 +49,42 @@ def test_all_checkpoint_classes_are_selected_with_correct_ids(monkeypatch):
     assert detector._select_ppe_classes(mapping) == tuple(range(11))
 
 
+def test_person_crop_refinement_keeps_threshold_and_maps_boxes(monkeypatch):
+    np = pytest.importorskip("numpy")
+    monkeypatch.setenv("VIGILANTAI_PERSON_CONFIDENCE", "0.40")
+    names = {**CLASS_NAMES}
+    person = {"class_id": 6, "class_name": "Person", "confidence": 0.8, "bbox_xyxy": [10, 5, 90, 95]}
+    detections = [person, {"class_id": 0, "class_name": "helmet", "confidence": 0.61, "bbox_xyxy": [35, 6, 55, 24]}]
+    raw = []
+    calls = []
+
+    class CropBox:
+        cls = Scalar(0)
+        conf = Scalar(0.82)
+        xyxy = [SimpleNamespace(tolist=lambda: [32.0, 4.0, 52.0, 22.0])]
+
+    class FakeModel:
+        def predict(self, **kwargs):
+            calls.append(kwargs)
+            crop_result = SimpleNamespace(names=names, boxes=[CropBox()])
+            return [crop_result]
+
+    result = SimpleNamespace(names=names, orig_img=np.zeros((100, 100, 3), dtype=np.uint8))
+    added = detector._refine_image_detections_with_person_crops(
+        FakeModel(), result, detections, raw, tuple(range(11)), 0.25, 416,
+    )
+
+    assert added == 1
+    assert len(calls) == 3
+    assert all(call["conf"] == 0.25 for call in calls)
+    assert all(call["imgsz"] == 416 and call["device"] == "cpu" for call in calls)
+    helmet = next(entry for entry in detections if entry["class_name"] == "helmet")
+    assert helmet["confidence"] == 0.82
+    assert helmet["detection_source"] == "person_crop:head"
+    assert helmet["bbox_xyxy"] == [35.0, 6.0, 55.0, 24.0]
+    assert raw[0]["inference_source"] == "person_crop:head"
+
+
 def test_inference_retains_all_classes_and_logs_raw_and_filtered(monkeypatch, tmp_path, caplog):
     caplog.set_level(logging.INFO, logger="backend.services.detector")
     boxes = [

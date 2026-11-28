@@ -109,6 +109,35 @@ def _clean_workplace_zone(value: str | None) -> str | None:
         raise HTTPException(status_code=400, detail=str(error)) from error
 
 
+def _validate_violation_filters(
+    *, status: str | None = None, item: str | None = None, severity: str | None = None,
+    start_date: str | None = None, end_date: str | None = None,
+    sort_by: str | None = None, sort_order: str | None = None,
+) -> None:
+    if any(value and not re.fullmatch(r"\d{4}-\d{2}-\d{2}", value) for value in (start_date, end_date)):
+        raise HTTPException(status_code=400, detail="Dates must be valid YYYY-MM-DD values.")
+    try:
+        parsed_start = date.fromisoformat(start_date) if start_date else None
+        parsed_end = date.fromisoformat(end_date) if end_date else None
+    except ValueError as error:
+        raise HTTPException(status_code=400, detail="Dates must be valid YYYY-MM-DD values.") from error
+    if parsed_start and parsed_end and parsed_start > parsed_end:
+        raise HTTPException(status_code=400, detail="From date must be on or before To date.")
+    allowed_statuses = {"pending", "reviewed", "resolved"}
+    if status and status.casefold() not in {"all", ""}:
+        requested = {part.strip().casefold() for part in status.split(",") if part.strip()}
+        if not requested or not requested.issubset(allowed_statuses):
+            raise HTTPException(status_code=400, detail="Unsupported violation resolution status.")
+    if item and item.casefold() not in {"all", "helmet", "vest", "gloves", "goggles", "boots"}:
+        raise HTTPException(status_code=400, detail="Unsupported PPE violation category.")
+    if severity and severity.casefold() not in {"all", "critical", "high", "medium", "low"}:
+        raise HTTPException(status_code=400, detail="Unsupported violation severity.")
+    if sort_by and sort_by.casefold() not in {"created_at", "date", "item", "zone", "status", "severity"}:
+        raise HTTPException(status_code=400, detail="Unsupported violation sort field.")
+    if sort_order and sort_order.casefold() not in {"asc", "desc"}:
+        raise HTTPException(status_code=400, detail="Sort order must be asc or desc.")
+
+
 def build_safety_workflow(*args, **kwargs):
     from backend.rag.workflow import build_safety_workflow as implementation
 
@@ -998,12 +1027,10 @@ def violations(
     limit: int = 50,
 ):
     zone = _clean_workplace_zone(zone)
-    if status is not None and status.casefold() not in ("pending", "reviewed", "resolved", "all", ""):
-        parts = [s.strip().casefold() for s in status.split(",") if s.strip()]
-        if not parts or any(p not in ("pending", "reviewed", "resolved") for p in parts):
-            raise HTTPException(status_code=400, detail="Unsupported violation resolution status.")
-    if item and item.casefold() not in ("all", "helmet", "vest", "gloves", "goggles", "boots"):
-        raise HTTPException(status_code=400, detail="Unsupported PPE violation category.")
+    _validate_violation_filters(
+        status=status, item=item, severity=severity, start_date=start_date, end_date=end_date,
+        sort_by=sort_by, sort_order=sort_order,
+    )
 
     owner = user_owner_scope(request.state.user)
     return query_violations(
@@ -1034,6 +1061,7 @@ def violations_metrics(
     search: str | None = None,
 ):
     zone = _clean_workplace_zone(zone)
+    _validate_violation_filters(status=status, item=item, severity=severity, start_date=start_date, end_date=end_date)
     owner = user_owner_scope(request.state.user)
     return violation_monitoring_metrics(
         owner_uid=owner,
@@ -1061,6 +1089,7 @@ async def export_violations_pdf(
     sort_order: str = "desc",
 ):
     zone = _clean_workplace_zone(zone)
+    _validate_violation_filters(status=status, item=item, severity=severity, start_date=start_date, end_date=end_date, sort_by=sort_by, sort_order=sort_order)
     owner = user_owner_scope(request.state.user)
     res = query_violations(
         owner_uid=owner,
@@ -1121,6 +1150,7 @@ async def export_violations_excel(
     sort_order: str = "desc",
 ):
     zone = _clean_workplace_zone(zone)
+    _validate_violation_filters(status=status, item=item, severity=severity, start_date=start_date, end_date=end_date, sort_by=sort_by, sort_order=sort_order)
     owner = user_owner_scope(request.state.user)
     res = query_violations(
         owner_uid=owner,
@@ -1181,6 +1211,7 @@ async def export_violations_csv(
     sort_order: str = "desc",
 ):
     zone = _clean_workplace_zone(zone)
+    _validate_violation_filters(status=status, item=item, severity=severity, start_date=start_date, end_date=end_date, sort_by=sort_by, sort_order=sort_order)
     owner = user_owner_scope(request.state.user)
     res = query_violations(
         owner_uid=owner,

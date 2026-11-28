@@ -46,6 +46,32 @@ def test_analytics_uses_saved_data_filters_and_resolution_drilldown():
     assert "vigilantai-analytics" in APP_JS
 
 
+def test_dashboard_charts_use_distinct_interactive_visualizations():
+    assert 'id="dashboardInsightsTitle">Performance insights</h2>' in DASHBOARD
+    assert 'aria-label="Doughnut chart of actual PPE detections"' in DASHBOARD
+    assert 'aria-label="Horizontal bar chart of confirmed PPE violations by type"' in DASHBOARD
+    assert 'id: "dashboardDoughnutCenter"' in APP_JS
+    assert 'dataset.cubicInterpolationMode = "monotone"' in APP_JS
+    assert "const makeGradient = (color)" in APP_JS
+    assert 'indexAxis: "y"' in APP_JS
+    assert 'data: { labels, datasets: [dataset] }' in APP_JS
+    assert "window.location.href = `/reports.html?outcome=${outcome}`" in APP_JS
+    assert 'body[data-page="dashboard"] .analytics-chart-grid .chart-panel:hover' in ENTERPRISE_CSS
+
+
+def test_dashboard_charts_emphasize_plot_area_and_readable_tooltips():
+    assert 'title: (items) => isDonut ? String(items[0]?.label || "Category")' in APP_JS
+    assert 'return `Value: ${value.toLocaleString()}`' in APP_JS
+    assert '`${(Number(item.parsed) * 100 / chartTotal).toFixed(1)}% of total`' in APP_JS
+    assert 'id: "dashboardBarValues"' in APP_JS
+    assert 'ctx.fillText(value.toLocaleString(), bar.x + 9, bar.y)' in APP_JS
+    assert 'dataset.pointRadius = 4' in APP_JS
+    assert 'color: "rgba(49, 88, 130, .16)"' in APP_JS
+    assert 'body[data-page="dashboard"] .analytics-chart-grid .chart-canvas-wrap { height: 310px;' in ENTERPRISE_CSS
+    assert 'body[data-page="dashboard"] .analytics-chart-grid .chart-canvas-donut { height: 320px;' in ENTERPRISE_CSS
+    assert all(color in APP_JS for color in ("#376de2", "#08a8c7", "#18a579", "#8b62e8", "#f36b62", "#eda93f"))
+
+
 def test_ui_enforces_light_theme_and_compact_responsive_layout():
     assert "color-scheme: light !important" in ENTERPRISE_CSS
     assert "prefers-color-scheme" not in ENTERPRISE_CSS

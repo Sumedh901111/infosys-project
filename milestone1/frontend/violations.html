@@ -9,7 +9,7 @@
     <link rel="stylesheet" href="/enterprise.css?v=20261122-2">
     <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.8/dist/chart.umd.min.js" defer></script>
     <script src="/auth.js?v=20261102-1" defer></script>
-    <script src="/app.js?v=20261122-5" defer></script>
+    <script src="/app.js?v=20261123-2" defer></script>
 </head>
 <body data-page="violations">
     <div class="app-shell">
@@ -179,7 +179,7 @@
                 <div class="violations-filter-toolbar">
                     <div class="search-input-wrap">
                         <svg class="search-icon" viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>
-                        <input type="search" id="violationSearchInput" placeholder="Search by Worker ID, File, Workplace Zone, or Notes..." aria-label="Search violations">
+                        <input type="search" id="violationSearchInput" placeholder="Search Worker ID, filename, zone, PPE type, or notes..." aria-label="Search violations">
                     </div>
 
                     <div class="filter-controls-grid">
@@ -247,8 +247,8 @@
                         <label>
                             <span>Order</span>
                             <select id="violationSortOrder">
-                                <option value="desc">Newest / High First</option>
-                                <option value="asc">Oldest / Low First</option>
+                                <option value="desc">Newest First</option>
+                                <option value="asc">Oldest First</option>
                             </select>
                         </label>
                     </div>

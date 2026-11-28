@@ -133,6 +133,189 @@ def _release_predictor_request_state(model) -> None:
             setattr(predictor, attribute, empty_value)
 
 
+def _bbox_iou(box_a, box_b) -> float:
+    if len(box_a) != 4 or len(box_b) != 4:
+        return 0.0
+    x1, y1 = max(box_a[0], box_b[0]), max(box_a[1], box_b[1])
+    x2, y2 = min(box_a[2], box_b[2]), min(box_a[3], box_b[3])
+    intersection = max(0.0, x2 - x1) * max(0.0, y2 - y1)
+    area_a = max(0.0, box_a[2] - box_a[0]) * max(0.0, box_a[3] - box_a[1])
+    area_b = max(0.0, box_b[2] - box_b[0]) * max(0.0, box_b[3] - box_b[1])
+    union = area_a + area_b - intersection
+    return intersection / union if union > 0 else 0.0
+
+
+def _detection_bbox(detection: dict) -> list[float] | None:
+    bbox = detection.get("bbox_xyxy")
+    if not isinstance(bbox, (list, tuple)) or len(bbox) != 4:
+        return None
+    try:
+        return [float(value) for value in bbox]
+    except (TypeError, ValueError):
+        return None
+
+
+def _class_ppe_item(class_name: str) -> str | None:
+    normalized = _normalize_name(class_name)
+    aliases = {
+        "helmet": "helmet", "hardhat": "helmet", "no helmet": "helmet", "no hardhat": "helmet",
+        "vest": "vest", "no vest": "vest",
+        "glove": "gloves", "gloves": "gloves", "no glove": "gloves", "no gloves": "gloves",
+        "boot": "boots", "boots": "boots", "no boot": "boots", "no boots": "boots",
+        "goggle": "goggles", "goggles": "goggles", "no goggle": "goggles", "no goggles": "goggles",
+    }
+    return aliases.get(normalized)
+
+
+def _refine_image_detections_with_person_crops(
+    model, result, detections: list[dict], raw_model_detections: list[dict],
+    selected_class_ids: tuple[int, ...], confidence_threshold: float, imgsz: int,
+) -> int:
+    """Recheck small PPE regions inside each detected person without changing score thresholds."""
+    frame = getattr(result, "orig_img", None)
+    shape = getattr(frame, "shape", ())
+    if len(shape) < 2:
+        return 0
+    height, width = shape[:2]
+    if height <= 0 or width <= 0:
+        return 0
+
+    names = _name_mapping(result.names)
+    person_boxes = [
+        detection for detection in detections
+        if _normalize_name(detection.get("class_name", "")) == "person"
+        and float(detection.get("confidence", 0)) >= float(os.getenv("VIGILANTAI_PERSON_CONFIDENCE", "0.40"))
+        and _detection_bbox(detection)
+    ][:12]
+    if not person_boxes:
+        return 0
+
+    try:
+        crop_imgsz = max(320, min(640, int(os.getenv("VIGILANTAI_ROI_INFERENCE_IMGSZ", str(imgsz)))))
+    except ValueError:
+        crop_imgsz = min(640, max(320, imgsz))
+
+    regions = (
+        ("head", -0.03, 0.29, {"helmet", "goggles"}),
+        ("upper_body", 0.18, 0.58, {"vest", "gloves"}),
+        ("lower_body", 0.65, 1.03, {"boots"}),
+    )
+    refined_count = 0
+    for person in person_boxes:
+        person_box = _detection_bbox(person)
+        if not person_box:
+            continue
+        person_width = person_box[2] - person_box[0]
+        person_height = person_box[3] - person_box[1]
+        if person_width < 2 or person_height < 2:
+            continue
+        padding_x = person_width * 0.08
+        left = max(0, int(person_box[0] - padding_x))
+        right = min(width, int(person_box[2] + padding_x))
+        for region_name, top_ratio, bottom_ratio, categories in regions:
+            top = max(0, int(person_box[1] + person_height * top_ratio))
+            bottom = min(height, int(person_box[1] + person_height * bottom_ratio))
+            if right <= left or bottom <= top:
+                continue
+            crop_classes = [
+                class_id for class_id in selected_class_ids
+                if _class_ppe_item(names.get(class_id, "")) in categories
+            ]
+            if not crop_classes:
+                continue
+            crop = frame[top:bottom, left:right]
+            if getattr(crop, "size", 0) == 0:
+                continue
+            crop_results = model.predict(
+                source=crop,
+                conf=confidence_threshold,
+                classes=crop_classes,
+                stream=False,
+                verbose=False,
+                imgsz=crop_imgsz,
+                device="cpu",
+            )
+            try:
+                crop_result = crop_results[0]
+                crop_names = _name_mapping(crop_result.names)
+                crop_boxes = crop_result.boxes
+                for box in crop_boxes if crop_boxes is not None else []:
+                    class_id = int(box.cls.item())
+                    class_name = crop_names.get(class_id)
+                    if class_name is None or class_id not in selected_class_ids:
+                        continue
+                    item = _class_ppe_item(class_name)
+                    if item not in categories:
+                        continue
+                    confidence = round(float(box.conf.item()), 6)
+                    crop_bbox = [float(value) for value in box.xyxy[0].tolist()]
+                    bbox = [
+                        round(crop_bbox[0] + left, 2), round(crop_bbox[1] + top, 2),
+                        round(crop_bbox[2] + left, 2), round(crop_bbox[3] + top, 2),
+                    ]
+                    candidate = {
+                        "class_id": class_id,
+                        "class_name": class_name,
+                        "confidence": confidence,
+                        "bbox_xyxy": bbox,
+                        "detection_source": f"person_crop:{region_name}",
+                    }
+                    center_x = (bbox[0] + bbox[2]) / 2
+                    center_y = (bbox[1] + bbox[3]) / 2
+                    if not (person_box[0] <= center_x <= person_box[2] and person_box[1] <= center_y <= person_box[3]):
+                        continue
+                    raw_model_detections.append({
+                        "class_id": class_id, "class_name": class_name, "confidence": confidence,
+                        "bbox_xyxy": bbox, "inference_source": candidate["detection_source"],
+                    })
+                    matching = [
+                        existing for existing in detections
+                        if existing.get("class_name") == class_name
+                        and _bbox_iou(existing.get("bbox_xyxy") or [], bbox) >= 0.35
+                    ]
+                    if matching:
+                        best = max(matching, key=lambda entry: float(entry.get("confidence", 0)))
+                        if confidence > float(best.get("confidence", 0)):
+                            best.update(candidate)
+                            refined_count += 1
+                    else:
+                        detections.append(candidate)
+                        refined_count += 1
+            finally:
+                del crop_results
+    return refined_count
+
+
+def _render_image_detections(result, detections: list[dict]):
+    """Render the final merged boxes so crop refinements match saved metadata."""
+    frame = getattr(result, "orig_img", None)
+    if frame is None or not hasattr(frame, "copy") or not hasattr(frame, "shape"):
+        return result.plot()
+    annotated = frame.copy()
+    palette = {"person": (190, 112, 38), "positive": (40, 151, 113), "negative": (60, 75, 226), "other": (125, 135, 145)}
+    for detection in detections:
+        bbox = _detection_bbox(detection)
+        confidence = detection.get("confidence")
+        try:
+            confidence = float(confidence)
+        except (TypeError, ValueError):
+            confidence = None
+        if bbox is None or confidence is None:
+            continue
+        class_name = str(detection.get("class_name") or "object")
+        normalized = _normalize_name(class_name)
+        category = "person" if normalized == "person" else "negative" if normalized.startswith("no ") else "positive" if _class_ppe_item(class_name) else "other"
+        color = palette[category]
+        x1, y1, x2, y2 = (int(round(value)) for value in bbox)
+        cv2.rectangle(annotated, (x1, y1), (x2, y2), color, 2)
+        label = f"{class_name} {confidence:.2f}"
+        (text_width, text_height), baseline = cv2.getTextSize(label, cv2.FONT_HERSHEY_SIMPLEX, 0.52, 2)
+        label_top = max(0, y1 - text_height - baseline - 6)
+        cv2.rectangle(annotated, (x1, label_top), (x1 + text_width + 8, label_top + text_height + baseline + 6), color, -1)
+        cv2.putText(annotated, label, (x1 + 4, label_top + text_height + 2), cv2.FONT_HERSHEY_SIMPLEX, 0.52, (255, 255, 255), 2, cv2.LINE_AA)
+    return annotated
+
+
 def _path_key(path: Path) -> tuple[str, int, str]:
     try:
         modified_at = path.stat().st_mtime_ns
@@ -459,17 +642,18 @@ def _run_ppe_inference_locked(media_path: Path, media_type: str) -> dict:
                     class_id = int(box.cls.item())
                     class_name = names.get(class_id)
                     confidence = round(float(box.conf.item()), 6)
+                    coordinates = [round(float(value), 2) for value in box.xyxy[0].tolist()]
                     raw_detection = {
                         "class_id": class_id,
                         "class_name": class_name or "unknown",
                         "confidence": confidence,
+                        "bbox_xyxy": coordinates,
                     }
                     if media_type == "video":
                         raw_detection["frame_index"] = frame_index
                     raw_model_detections.append(raw_detection)
                     if class_name is None or class_id not in _selected_class_ids:
                         continue
-                    coordinates = [round(float(value), 2) for value in box.xyxy[0].tolist()]
                     detection = {
                         "class_id": class_id,
                         "class_name": class_name,
@@ -479,6 +663,13 @@ def _run_ppe_inference_locked(media_path: Path, media_type: str) -> dict:
                     if media_type == "video":
                         detection["frame_index"] = frame_index
                     detections.append(detection)
+                if media_type == "image":
+                    crop_count = _refine_image_detections_with_person_crops(
+                        model, result, detections, raw_model_detections,
+                        _selected_class_ids, conf_threshold, imgsz,
+                    )
+                    if crop_count:
+                        logger.info("PPE person-region refinement added_or_improved=%d", crop_count)
                 if media_type == "video":
                     # Render and persist one sampled frame at a time. Retaining a
                     # whole video's plotted frames can consume hundreds of MB.
@@ -532,6 +723,8 @@ def _run_ppe_inference_locked(media_path: Path, media_type: str) -> dict:
             "class_id": detection["class_id"],
             "class_name": detection["class_name"],
             "confidence": detection["confidence"],
+            "bbox_xyxy": detection["bbox_xyxy"],
+            **({"detection_source": detection["detection_source"]} if "detection_source" in detection else {}),
             **({"frame_index": detection["frame_index"]} if "frame_index" in detection else {}),
         }
         for detection in detections
@@ -559,9 +752,11 @@ def _run_ppe_inference_locked(media_path: Path, media_type: str) -> dict:
             # Single annotated JPEG for image
             annotated_filename = f"{uuid4().hex}.jpg"
             annotated_path = ANNOTATED_DIR / annotated_filename
-            if not cv2.imwrite(str(annotated_path), annotation_result.plot()):
+            annotated_image = _render_image_detections(annotation_result, detections)
+            if not cv2.imwrite(str(annotated_path), annotated_image):
                 annotated_path.unlink(missing_ok=True)
                 annotated_filename = None
+            del annotated_image
         elif media_type == "video" and video_output_path is not None:
             if video_writer is not None:
                 video_writer.release()

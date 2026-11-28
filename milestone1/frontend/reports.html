@@ -6,9 +6,9 @@
     <meta name="theme-color" content="#f3f6fa">
     <title>Reports | VigilantAI</title>
     <link rel="stylesheet" href="/style.css?v=20261018-2">
-    <link rel="stylesheet" href="/enterprise.css?v=20261122-2">
+    <link rel="stylesheet" href="/enterprise.css?v=20261123-1">
     <script src="/auth.js?v=20261102-1" defer></script>
-    <script src="/app.js?v=20261122-5" defer></script>
+    <script src="/app.js?v=20261123-1" defer></script>
 </head>
 <body data-page="reports">
     <div class="app-shell">
@@ -38,9 +38,9 @@
                 </div>
                 <div id="resultsNotice" class="notice error" role="alert" hidden></div>
                 <div id="resultsList" class="previous-reports-list" aria-live="polite">
-                    <section class="report-outcome-section" id="needsReviewSection"><div class="reports-section-heading"><h2>Needs Review</h2><span class="report-count" id="needsReviewCount"></span></div><div class="report-table-scroll"><table class="report-table"><thead><tr><th>Media / Filename</th><th>Media Type</th><th>Date &amp; Time</th><th>Final Status</th><th>Confirmed Missing PPE</th><th>Annotated Preview</th><th>Actions</th></tr></thead><tbody id="needsReviewRows"></tbody></table></div></section>
-                    <section class="report-outcome-section" id="confirmedReportsSection"><div class="reports-section-heading"><h2>Confirmed Violations</h2><span class="report-count" id="confirmedReportsCount"></span></div><div class="report-table-scroll"><table class="report-table"><thead><tr><th>Media / Filename</th><th>Media Type</th><th>Date &amp; Time</th><th>Final Status</th><th>Confirmed Missing PPE</th><th>Annotated Preview</th><th>Actions</th></tr></thead><tbody id="confirmedReportsRows"></tbody></table></div></section>
-                    <section class="report-outcome-section" id="noViolationSection"><div class="reports-section-heading"><h2>No Violation</h2><span class="report-count" id="noViolationCount"></span></div><div class="report-table-scroll"><table class="report-table"><thead><tr><th>Media / Filename</th><th>Media Type</th><th>Date &amp; Time</th><th>Final Status</th><th>Confirmed Missing PPE</th><th>Annotated Preview</th><th>Actions</th></tr></thead><tbody id="noViolationRows"></tbody></table></div></section>
+                    <section class="report-outcome-section" id="needsReviewSection"><div class="reports-section-heading"><h2>Needs Review</h2><span class="report-count" id="needsReviewCount"></span></div><div class="report-table-scroll"><table class="report-table"><thead><tr><th>Media / Filename</th><th>Media Type</th><th>Date &amp; Time</th><th>Final Status</th><th>Confirmed Missing PPE</th><th>Needs Review</th><th>Annotated Preview</th><th>Actions</th></tr></thead><tbody id="needsReviewRows"></tbody></table></div></section>
+                    <section class="report-outcome-section" id="confirmedReportsSection"><div class="reports-section-heading"><h2>Confirmed Violations</h2><span class="report-count" id="confirmedReportsCount"></span></div><div class="report-table-scroll"><table class="report-table"><thead><tr><th>Media / Filename</th><th>Media Type</th><th>Date &amp; Time</th><th>Final Status</th><th>Confirmed Missing PPE</th><th>Needs Review</th><th>Annotated Preview</th><th>Actions</th></tr></thead><tbody id="confirmedReportsRows"></tbody></table></div></section>
+                    <section class="report-outcome-section" id="noViolationSection"><div class="reports-section-heading"><h2>No Violation</h2><span class="report-count" id="noViolationCount"></span></div><div class="report-table-scroll"><table class="report-table"><thead><tr><th>Media / Filename</th><th>Media Type</th><th>Date &amp; Time</th><th>Final Status</th><th>Confirmed Missing PPE</th><th>Needs Review</th><th>Annotated Preview</th><th>Actions</th></tr></thead><tbody id="noViolationRows"></tbody></table></div></section>
                 </div>
                 <div class="report-pagination" aria-label="Saved analysis pages"><button type="button" class="button button-muted button-small" id="resultsPrevious" disabled>Previous</button><span id="resultsPageStatus" class="muted-copy">Loading records…</span><button type="button" class="button button-muted button-small" id="resultsNext" disabled>Next</button></div>
                 <div id="resultsEmpty" class="empty-state" hidden><span class="empty-mark">-</span><h2>No report records</h2><p>No saved analyses match these filters. Upload media to create a reportable record.</p><a class="button button-primary" href="/upload">Upload media</a><button type="button" class="button button-muted" id="retryResults" hidden>Retry loading reports</button></div>

@@ -21,7 +21,7 @@ def test_reports_view_action_opens_analysis_detail_and_pdf_is_separate_download(
     assert 'id="confirmedReportsRows"' in REPORTS_HTML
     assert 'id="noViolationRows"' in REPORTS_HTML
     assert "media_type === \"video\" ? \"Video\" : \"Image\"" in APP_JS
-    assert "min-width: 1320px" in ENTERPRISE_CSS
+    assert "min-width: 1480px" in ENTERPRISE_CSS
     assert "overflow-x: auto" in ENTERPRISE_CSS
     assert "overflow-wrap: break-word; word-break: normal" in ENTERPRISE_CSS
     assert 'id="assessmentReviewDecision"' not in REPORTS_HTML
@@ -30,3 +30,14 @@ def test_reports_view_action_opens_analysis_detail_and_pdf_is_separate_download(
     assert 'Previous Reports' in REPORTS_HTML
     assert 'report-outcome-grid' not in REPORTS_HTML
     assert "VigilantAuth.authorizedFetch(" in APP_JS[APP_JS.index("async function downloadOriginalAnalysisMedia") : APP_JS.index("async function downloadWorkplaceSummaryPdf")]
+
+
+def test_confirmed_and_uncertain_ppe_are_rendered_in_separate_report_columns():
+    assert REPORTS_HTML.count("<th>Needs Review</th>") == 3
+    assert "const needsReviewSummary = (record, outcome) =>" in APP_JS
+    assert 'outcome !== "confirmed_violation" || !violations.length' in APP_JS
+    assert 'makeElement("span", "muted-copy", "—")' in APP_JS
+    assert 'reviewCell.append(needsReviewSummary(record, outcome))' in APP_JS
+    assert "row.append(mediaCell, typeCell, dateCell, statusCell, missingCell, reviewCell, previewCell, actionsCell)" in APP_JS
+    assert 'confirmedViolations.some((violation) => violation.person_id === person.person_id' in APP_JS
+    assert 'confirmedMissing ? "Confirmed Missing" : "Needs review"' in APP_JS

@@ -133,12 +133,17 @@ def test_query_violations_filters_sorting_and_pagination(test_db):
             zone="Assembly Zone",
         )
     )
+    with database.database_connection() as connection:
+        connection.execute("UPDATE violations SET created_at = ? WHERE analysis_id = ?", ("2026-10-01T00:00:00Z", "ana-alpha"))
+        connection.execute("UPDATE violations SET created_at = ? WHERE analysis_id = ?", ("2026-12-01T00:00:00Z", "ana-beta"))
 
     # All items
     res_all = database.query_violations(owner_uid="owner-1")
     assert res_all["total"] == 3
     assert len(res_all["items"]) == 3
     assert res_all["page"] == 1
+    assert res_all["items"][0]["analysis_id"] == "ana-beta"
+    assert database.query_violations(owner_uid="owner-1", sort_order="asc")["items"][0]["analysis_id"] == "ana-alpha"
 
     # Filter by item
     res_vest = database.query_violations(owner_uid="owner-1", item="vest")
@@ -161,6 +166,48 @@ def test_query_violations_filters_sorting_and_pagination(test_db):
     assert len(res_page["items"]) == 1
     assert res_page["page"] == 2
     assert res_page["pages"] == 3
+
+
+def test_violation_filters_combine_search_literals_dates_and_owner_scope(test_db):
+    database.create_analysis(_sample_analysis(
+        "safety%_review-a", "owner-filter-a",
+        [{"person_id": "Worker-42", "item": "helmet"}], zone="East Sector",
+    ))
+    database.create_analysis(_sample_analysis(
+        "safety%_review-b", "owner-filter-b",
+        [{"person_id": "Worker-42", "item": "helmet"}], zone="East Sector",
+    ))
+    owner_rows = database.list_violations(owner_uid="owner-filter-a")
+    assert len(owner_rows) == 1
+    violation = owner_rows[0]
+    detected_day = violation["created_at"][:10]
+    database.update_violation_status(
+        violation["violation_id"], "resolved", "owner-filter-a", "Crane %_100 verified",
+        owner_uid="owner-filter-a",
+    )
+
+    combined = database.query_violations(
+        owner_uid="owner-filter-a", status="resolved", item="helmet", zone="East Sector",
+        severity="Critical", start_date=detected_day, end_date=detected_day,
+        search="MISSING HELMET", sort_by="created_at", sort_order="desc", page=1, limit=10,
+    )
+    assert combined["total"] == 1
+    assert combined["items"][0]["violation_id"] == violation["violation_id"]
+
+    assert database.query_violations(owner_uid="owner-filter-a", search="safety%_review")["total"] == 1
+    assert database.query_violations(owner_uid="owner-filter-a", search="Crane %_100")["total"] == 1
+    assert database.query_violations(owner_uid="owner-filter-a", search="crane")["total"] == 1
+    assert database.query_violations(owner_uid="owner-filter-a", search="' OR 1=1 --")["total"] == 0
+    assert database.violation_monitoring_metrics(
+        owner_uid="owner-filter-a", status="resolved", item="helmet", zone="East Sector",
+        severity="Critical", start_date=detected_day, end_date=detected_day, search="missing helmet",
+    )["total_violations"] == 1
+    assert database.query_violations(owner_uid="owner-filter-a", search="%_missing")["total"] == 0
+
+    with pytest.raises(ValueError, match="valid YYYY-MM-DD"):
+        database.query_violations(owner_uid="owner-filter-a", start_date="2026-02-30")
+    with pytest.raises(ValueError, match="on or before"):
+        database.violation_monitoring_metrics(owner_uid="owner-filter-a", start_date="2026-11-21", end_date="2026-11-20")
 
 
 def test_workplace_zone_normalization_and_upload_isolation(test_db):
@@ -324,9 +371,19 @@ def test_violation_api_routes(test_db, monkeypatch):
         assert data["total"] == 1
         assert len(data["items"]) == 1
         v_id = data["items"][0]["violation_id"]
+        detected_day = data["items"][0]["created_at"][:10]
         assert data["items"][0]["zone"] == "Welding Zone"
         filtered_zone = client.get("/api/violations?zone=Welding%20Zone", headers=headers)
         assert filtered_zone.status_code == 200 and filtered_zone.json()["total"] == 1
+        combined_filters = client.get(
+            f"/api/violations?status=pending&item=helmet&zone=Welding%20Zone&severity=Critical&start_date={detected_day}&end_date={detected_day}&search=MISSING%20HELMET",
+            headers=headers,
+        )
+        assert combined_filters.status_code == 200 and combined_filters.json()["total"] == 1
+        assert combined_filters.json()["items"][0]["violation_id"] == v_id
+        assert client.get("/api/violations?start_date=2026-02-30", headers=headers).status_code == 400
+        assert client.get("/api/violations?start_date=2026-11-21&end_date=2026-11-20", headers=headers).status_code == 400
+        assert client.get("/api/violations/metrics?start_date=2026-11-21&end_date=2026-11-20", headers=headers).status_code == 400
         reports = client.get("/api/results?limit=10", headers=headers)
         assert reports.status_code == 200
         assert reports.json()["items"][0]["zone"] == "Welding Zone"
@@ -405,8 +462,19 @@ def test_violations_html_and_app_navigation():
     assert 'id="categoryChart"' in violations_html
     assert 'id="zoneChart"' in violations_html
     assert 'id="violationFilterZone"' in violations_html
+    assert 'id="violationFilterSeverity"' in violations_html
+    assert 'id="violationFilterFrom"' in violations_html and 'id="violationFilterTo"' in violations_html
+    assert "Search Worker ID, filename, zone, PPE type, or notes" in violations_html
+    assert 'id="applyViolationsFilterBtn"' in violations_html and 'id="resetViolationsFilterBtn"' in violations_html
+    assert 'id="violationsPageInfo"' in violations_html
     assert "by_zone" in app_js
     assert 'params.set("zone", zoneFilter.value)' in app_js
+    assert 'params.set("search", searchInput.value.trim())' in app_js
+    assert 'params.set("start_date", fromFilter.value)' in app_js
+    assert 'params.set("end_date", toFilter.value)' in app_js
+    assert 'query.set("page", String(currentPage))' in app_js
+    assert "From date must be on or before To date." in app_js
+    assert 'requestJson(`/api/violations/metrics${filterParams.size ? `?${filterParams.toString()}` : ""}`)' in app_js
     assert "Location" not in violations_html
     assert "Department" not in violations_html
     assert 'id="trendChart"' in violations_html

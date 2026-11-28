@@ -1548,25 +1548,27 @@ async function initRowReportsPage() {
         } finally { button.disabled = false; }
     };
     const missingSummary = (record, outcome) => {
-        if (outcome === "no_violation") return makeElement("span", "report-none-found", "None");
         const violations = record.safety_assessment?.violation_details || [];
-        if (outcome === "confirmed_violation") {
-            const categories = [...new Set(violations.map((entry) => String(entry.item || "").toLowerCase()).filter((item) => itemNames[item]))];
-            if (!categories.length) return makeElement("span", "muted-copy", "Confirmed violation recorded");
-            const wrap = makeElement("div", "report-category-chips");
-            const confirmed = violations.filter((entry) => itemNames[String(entry.item || "").toLowerCase()]);
-            confirmed.forEach((entry) => {
-                const item = String(entry.item).toLowerCase();
-                const person = entry.person_id ? ` · ${entry.person_id}` : "";
-                wrap.append(makeElement("span", "report-category-chip", `Missing ${itemNames[item]}${person}`));
-            });
-            return wrap;
-        }
+        if (outcome !== "confirmed_violation" || !violations.length) return makeElement("span", "muted-copy", "—");
+        const confirmed = [...new Map(violations.filter((entry) => itemNames[String(entry.item || "").toLowerCase()])
+            .map((entry) => [`${entry.person_id || ""}:${String(entry.item).toLowerCase()}`, entry])).values()];
+        if (!confirmed.length) return makeElement("span", "muted-copy", "—");
+        const wrap = makeElement("div", "report-category-chips");
+        confirmed.forEach((entry) => {
+            const item = String(entry.item).toLowerCase();
+            const person = entry.person_id ? ` · ${entry.person_id}` : "";
+            wrap.append(makeElement("span", "report-category-chip", `Missing ${itemNames[item]}${person}`));
+        });
+        return wrap;
+    };
+    const needsReviewSummary = (record, outcome) => {
+        if (outcome !== "needs_review") return makeElement("span", "muted-copy", "—");
+        const confirmed = new Set((record.safety_assessment?.violation_details || []).map((entry) => `${entry.person_id || ""}:${String(entry.item || "").toLowerCase()}`));
         const people = record.safety_assessment?.person_assessments || [];
         if (!people.length) return makeElement("span", "muted-copy", "Evidence needs inspection");
         const unknownByPerson = people.map((person) => {
             const items = person.all_supported_items || person.assessed_items || [];
-            const uncertain = items.filter((entry) => entry.status !== "present" && entry.status !== "missing");
+            const uncertain = items.filter((entry) => entry.status !== "present" && !confirmed.has(`${person.person_id || ""}:${String(entry.item || "").toLowerCase()}`));
             const shortItems = uncertain.map((entry) => itemNames[entry.item] || entry.item).filter(Boolean);
             return shortItems.length ? `${person.person_id || "Person"}: ${shortItems.join(", ")}` : null;
         }).filter(Boolean);
@@ -1576,8 +1578,13 @@ async function initRowReportsPage() {
         activeRecord = record;
         pendingDecision = null;
         document.getElementById("assessmentReviewMediaName").textContent = `${record.original_filename || "Saved analysis"} · ${formatDate(record.created_at)}`;
+        const confirmedViolations = record.safety_assessment?.violation_details || [];
         document.getElementById("assessmentReviewEvidence").replaceChildren(makeElement("p", "review-person-summary", record.safety_assessment?.person_assessments?.map((person) => {
-            const states = (person.all_supported_items || person.assessed_items || []).map((entry) => `${itemNames[entry.item] || entry.item}: ${entry.status === "present" ? "Present" : "Needs review"}`);
+            const states = (person.all_supported_items || person.assessed_items || []).map((entry) => {
+                const confirmedMissing = confirmedViolations.some((violation) => violation.person_id === person.person_id && String(violation.item || "").toLowerCase() === String(entry.item || "").toLowerCase());
+                const state = entry.status === "present" ? "Present" : confirmedMissing ? "Confirmed Missing" : "Needs review";
+                return `${itemNames[entry.item] || entry.item}: ${state}`;
+            });
             return `${person.person_id || "Person"} · ${states.join(" · ")}`;
         }).join(" | ") || "Review the saved media and available PPE evidence."));
         const people = record.safety_assessment?.person_assessments || [];
@@ -1735,6 +1742,8 @@ async function initRowReportsPage() {
                 statusCell.append(makeElement("span", `assessment-outcome-tag outcome-${outcome}`, finalStatus));
                 const missingCell = makeElement("td", "report-missing-cell");
                 missingCell.append(missingSummary(record, outcome));
+                const reviewCell = makeElement("td", "report-review-cell");
+                reviewCell.append(needsReviewSummary(record, outcome));
                 const previewCell = makeElement("td", "report-preview-cell");
                 const actionsCell = makeElement("td", "report-actions-cell");
                 if (outcome === "needs_review" && record.status === "completed" && record.can_review) {
@@ -1747,7 +1756,7 @@ async function initRowReportsPage() {
                 actionsCell.append(makeAction("Download Original", (event) => downloadMedia(record, "original", event.currentTarget)));
                 if (record.annotated_filename) actionsCell.append(makeAction("Download Annotated Media", (event) => downloadMedia(record, "annotated", event.currentTarget)));
                 if (record.status === "completed") actionsCell.append(makeAction("Download PDF", (event) => downloadPdfReport(record.analysis_id, event.currentTarget, "resultsNotice"), "button button-muted button-small"));
-                row.append(mediaCell, typeCell, dateCell, statusCell, missingCell, previewCell, actionsCell);
+                row.append(mediaCell, typeCell, dateCell, statusCell, missingCell, reviewCell, previewCell, actionsCell);
                 section.body.append(row);
                 addMediaPreview(record, previewCell);
             }
@@ -1758,7 +1767,7 @@ async function initRowReportsPage() {
                 if (!section.body.children.length) {
                     const row = makeElement("tr", "report-empty-row");
                     const cell = makeElement("td", "", "No reports in this section.");
-                    cell.colSpan = 7;
+                    cell.colSpan = 8;
                     row.append(cell);
                     section.body.replaceChildren(row);
                 }
@@ -2388,18 +2397,18 @@ async function initAnalyticsPage() {
     if (!refreshButton || !applyButton) return;
 
     const chartInstances = new Map();
-    const palette = ["#2d6fb4", "#1683a0", "#248866", "#705fc0", "#c18719", "#d95363"];
-    const categoryColors = { helmet: "#2d6fb4", vest: "#1683a0", gloves: "#248866", boots: "#705fc0", goggles: "#c18719" };
+    const palette = ["#376de2", "#08a8c7", "#18a579", "#8b62e8", "#eda93f", "#f36b62"];
+    const categoryColors = { helmet: "#376de2", vest: "#08a8c7", gloves: "#18a579", boots: "#8b62e8", goggles: "#eda93f" };
     const colorForCategory = (label) => {
         const category = String(label || "").toLowerCase().replace(/^missing\s+/, "").replace(/^safety\s+/, "");
         return categoryColors[category] || palette[0];
     };
     const statusColors = {
-        completed: "#20856a",
-        failed: "#b64050",
-        processing: "#087f8c",
-        pending: "#245ea8",
-        queued: "#6d5bd0",
+        completed: "#18a579",
+        failed: "#f36b62",
+        processing: "#08a8c7",
+        pending: "#376de2",
+        queued: "#8b62e8",
     };
     let requestVersion = 0;
 
@@ -2415,7 +2424,8 @@ async function initAnalyticsPage() {
         const canvas = document.getElementById(`${name}Chart`);
         const empty = document.getElementById(`${name}Empty`);
         document.getElementById(`${name}Context`).textContent = context;
-        const hasData = values.some((value) => Number(value) > 0);
+        const numericValues = values.map((value) => Number(value) || 0);
+        const hasData = numericValues.some((value) => value > 0);
         if (!hasData) {
             canvas.hidden = true;
             empty.textContent = emptyText;
@@ -2433,11 +2443,76 @@ async function initAnalyticsPage() {
         empty.hidden = true;
         canvas.hidden = false;
         const isDonut = type === "doughnut";
+        const isLine = type === "line";
+        const isHorizontal = name === "confirmedPpe";
+        const chartTotal = numericValues.reduce((sum, value) => sum + value, 0);
+        const chartContext2d = canvas.getContext("2d");
+        const accent = colors[0] || "#376de2";
+        const makeGradient = (color) => {
+            const fill = chartContext2d.createLinearGradient(0, 0, 0, canvas.clientHeight || 260);
+            fill.addColorStop(0, `${color}55`);
+            fill.addColorStop(1, `${color}0d`);
+            return fill;
+        };
+        const gradient = makeGradient(accent);
+        const centerLabels = {
+            class: "detections",
+            outcome: "assessments",
+            media: "analyses",
+            status: "records",
+        };
+        const centerLabelPlugin = {
+            id: "dashboardDoughnutCenter",
+            afterDraw(chart, _args, pluginOptions) {
+                const arc = chart.getDatasetMeta(0)?.data?.[0];
+                if (!pluginOptions?.value || !arc) return;
+                const { ctx } = chart;
+                ctx.save();
+                ctx.textAlign = "center";
+                ctx.textBaseline = "middle";
+                ctx.fillStyle = "#173b63";
+                ctx.font = "700 24px Inter, ui-sans-serif, system-ui, sans-serif";
+                ctx.fillText(pluginOptions.value, arc.x, arc.y - 5);
+                ctx.fillStyle = "#6a7f98";
+                ctx.font = "600 10px Inter, ui-sans-serif, system-ui, sans-serif";
+                ctx.fillText(pluginOptions.label || "records", arc.x, arc.y + 17);
+                ctx.restore();
+            },
+        };
+        const barValueLabelsPlugin = {
+            id: "dashboardBarValues",
+            afterDatasetsDraw(chart) {
+                const meta = chart.getDatasetMeta(0);
+                if (!meta || meta.hidden) return;
+                const { ctx } = chart;
+                ctx.save();
+                ctx.fillStyle = "#173b63";
+                ctx.font = "700 12px Inter, ui-sans-serif, system-ui, sans-serif";
+                ctx.textBaseline = "middle";
+                meta.data.forEach((bar, index) => {
+                    const value = numericValues[index];
+                    if (!Number.isFinite(value)) return;
+                    if (isHorizontal) {
+                        ctx.textAlign = "left";
+                        ctx.fillText(value.toLocaleString(), bar.x + 9, bar.y);
+                    } else {
+                        ctx.textAlign = "center";
+                        ctx.textBaseline = "bottom";
+                        ctx.fillText(value.toLocaleString(), bar.x, bar.y - 7);
+                    }
+                });
+                ctx.restore();
+            },
+        };
         const options = {
             responsive: true,
             maintainAspectRatio: false,
-            animation: { duration: 250 },
-            onHover: (event, elements) => { if (event.native) event.native.target.style.cursor = ["confirmedPpe", "outcome"].includes(name) && elements.length ? "pointer" : "default"; },
+            animation: { duration: 500, easing: "easeOutQuart" },
+            layout: { padding: { top: isHorizontal ? 8 : 18, right: isHorizontal ? 34 : 10, bottom: 4, left: isHorizontal ? 4 : 2 } },
+            ...(isHorizontal ? { indexAxis: "y" } : {}),
+            onHover: (event, elements) => {
+                if (event.native) event.native.target.style.cursor = ["confirmedPpe", "outcome"].includes(name) && elements.length ? "pointer" : "default";
+            },
             onClick: (_event, elements) => {
                 if (!elements.length) return;
                 if (name === "outcome") {
@@ -2455,61 +2530,80 @@ async function initAnalyticsPage() {
                 legend: {
                     display: isDonut,
                     position: "bottom",
-                    labels: { color: "#24466f", padding: 16, usePointStyle: true, pointStyle: "circle", boxWidth: 9, font: { size: 12, weight: "600" } },
+                    labels: {
+                        color: "#294969", padding: 19, usePointStyle: true, pointStyle: "circle",
+                        boxWidth: 10, boxHeight: 10, font: { size: 12, weight: "700" },
+                    },
                 },
                 tooltip: {
-                    backgroundColor: "#102b4e",
-                    titleColor: "#ffffff",
-                    bodyColor: "#eaf3ff",
-                    padding: 12,
-                    cornerRadius: 9,
+                    backgroundColor: "#102b4e", titleColor: "#ffffff", bodyColor: "#f3f8ff",
+                    padding: 14, cornerRadius: 12, displayColors: true, usePointStyle: true,
+                    titleFont: { size: 13, weight: "700" }, bodyFont: { size: 13, weight: "600" },
+                    titleSpacing: 5, bodySpacing: 5, caretPadding: 8, boxPadding: 5,
                     callbacks: {
+                        title: (items) => isDonut ? String(items[0]?.label || "Category") : String(items[0]?.label || label),
                         label: (item) => {
-                            const value = Number(item.parsed.y ?? item.parsed);
-                            if (isDonut) {
-                                const total = item.dataset.data.reduce((sum, current) => sum + Number(current || 0), 0);
-                                const share = total ? ` (${(value * 100 / total).toFixed(1)}%)` : "";
-                                return `${item.label || item.dataset.label}: ${value}${share}`;
-                            }
-                            return `${item.label || item.dataset.label}: ${value}`;
+                            const value = isDonut ? Number(item.parsed) : Number(isHorizontal ? item.parsed.x : item.parsed.y);
+                            return `Value: ${value.toLocaleString()}`;
                         },
+                        afterLabel: (item) => isDonut && chartTotal
+                            ? `${(Number(item.parsed) * 100 / chartTotal).toFixed(1)}% of total`
+                            : "",
                     },
+                },
+                dashboardDoughnutCenter: isDonut ? {
+                    value: chartTotal.toLocaleString(),
+                    label: centerLabels[name] || "total",
+                } : undefined,
+            },
+            scales: isDonut ? undefined : {
+                x: {
+                    beginAtZero: true,
+                    ticks: { color: "#345473", maxRotation: 0, autoSkip: true, precision: isHorizontal ? 0 : undefined, font: { size: 12, weight: "600" }, padding: 8 },
+                    grace: isHorizontal ? "12%" : undefined,
+                    grid: { color: "rgba(49, 88, 130, .16)", drawBorder: false, display: isHorizontal },
+                    border: { display: false },
+                },
+                y: {
+                    beginAtZero: !isHorizontal,
+                    ticks: { color: "#294969", precision: isHorizontal ? undefined : 0, font: { size: 12, weight: "700" }, padding: 9 },
+                    grace: isHorizontal ? undefined : "12%",
+                    grid: { color: "rgba(49, 88, 130, .16)", drawBorder: false, display: !isHorizontal },
+                    border: { display: false },
                 },
             },
         };
-        if (!isDonut) {
-            options.scales = {
-                x: {
-                    ticks: { color: "#43546b", maxRotation: 0, autoSkip: true, font: { size: 13 } },
-                    grid: { color: "rgba(90, 112, 139, 0.12)" },
-                },
-                y: {
-                    beginAtZero: true,
-                    ticks: { color: "#43546b", precision: 0, font: { size: 13 } },
-                    grid: { color: "rgba(90, 112, 139, 0.12)" },
-                },
-            };
-        }
         const dataset = {
             label,
-            data: values,
-            backgroundColor: colors.length > 1 ? colors : colors[0],
-            borderColor: isDonut ? "#ffffff" : colors.length > 1 ? colors : colors[0],
-            borderWidth: isDonut ? 2 : 0,
-            borderRadius: isDonut ? 0 : 6,
-            hoverBorderWidth: 2,
+            data: numericValues,
+            backgroundColor: isDonut ? colors : isLine ? gradient : colors.length > 1 ? colors.map(makeGradient) : gradient,
+            borderColor: isDonut ? "#ffffff" : isLine ? accent : colors.length > 1 ? colors : accent,
+            borderWidth: isDonut ? 3 : isLine ? 3 : 0,
+            borderRadius: isDonut ? 0 : 10,
+            borderSkipped: false,
+            hoverBorderWidth: isDonut ? 3 : 2,
+            hoverOffset: isDonut ? 7 : 0,
+            spacing: isDonut ? 3 : 0,
         };
-        if (type === "line") {
-            dataset.backgroundColor = "rgba(31, 100, 163, 0.12)";
-            dataset.borderColor = "#2563eb";
-            dataset.borderWidth = 2;
+        if (isLine) {
             dataset.fill = true;
-            dataset.tension = 0.24;
+            dataset.tension = 0.42;
+            dataset.cubicInterpolationMode = "monotone";
             dataset.pointRadius = 4;
             dataset.pointHoverRadius = 7;
-            dataset.pointBackgroundColor = "#2563eb";
+            dataset.pointBackgroundColor = "#ffffff";
+            dataset.pointBorderColor = accent;
+            dataset.pointBorderWidth = 2;
         }
-        chartInstances.set(name, new Chart(canvas, { type, data: { labels, datasets: [dataset] }, options }));
+        chartInstances.set(name, new Chart(canvas, {
+            type,
+            data: { labels, datasets: [dataset] },
+            options,
+            plugins: [
+                ...(isDonut ? [centerLabelPlugin] : []),
+                ...(type === "bar" ? [barValueLabelsPlugin] : []),
+            ],
+        }));
     }
 
     function refreshClassOptions(classes) {
@@ -2609,7 +2703,7 @@ async function initAnalyticsPage() {
                 "doughnut",
                 chartContext(data, `${data.completed_analyses} completed assessments · Needs Review is excluded from both final outcomes`),
                 "No completed assessment outcomes.",
-                ["#c74352", "#20856a", "#d28a18"],
+                ["#ef6b73", "#18a579", "#efa93f"],
                 "Completed assessments",
             );
             renderChart(
@@ -2619,7 +2713,7 @@ async function initAnalyticsPage() {
                 "line",
                 chartContext(data, `${completedContext}; dates shown only where saved analyses exist`),
                 "No completed analyses in this date range.",
-                ["#2563eb"],
+                ["#376de2"],
                 "Completed analyses",
             );
             renderChart(
@@ -2629,7 +2723,7 @@ async function initAnalyticsPage() {
                 "doughnut",
                 chartContext(data, `${data.images_analyzed} images · ${data.videos_analyzed} videos`),
                 "No completed image or video analyses for these filters.",
-                ["#2563eb", "#0f9d8a"],
+                ["#08a8c7", "#376de2"],
                 "Completed analyses",
             );
             renderChart(
@@ -2649,7 +2743,7 @@ async function initAnalyticsPage() {
                 "bar",
                 chartContext(data, `${data.confidence_sample_count} saved detection confidence scores`),
                 "No saved confidence scores for these filters.",
-                ["#8b5cf6"],
+                ["#8b62e8"],
                 "Detections",
             );
         } catch (error) {
@@ -3987,6 +4081,13 @@ async function initViolationMonitoringPage() {
         return params;
     }
 
+    function dateRangeError() {
+        if (fromFilter?.value && toFilter?.value && fromFilter.value > toFilter.value) {
+            return "From date must be on or before To date.";
+        }
+        return "";
+    }
+
     function syncKpiFilterState() {
         const activeStatus = statusFilter?.value || "all";
         kpiFilterButtons.forEach((button) => {
@@ -4019,24 +4120,24 @@ async function initViolationMonitoringPage() {
 
     async function loadMetrics() {
         try {
-            const query = buildFilterQuery();
-            const filterParams = new URLSearchParams(query);
+            const rangeError = dateRangeError();
+            if (rangeError) {
+                setNotice(noticeElm, rangeError, true);
+                return;
+            }
+            const filterParams = buildFilterQuery();
             filterParams.delete("sort_by");
             filterParams.delete("sort_order");
-            const summaryRequest = requestJson("/api/violations/metrics");
-            const filteredRequest = filterParams.size
-                ? requestJson(`/api/violations/metrics?${filterParams.toString()}`)
-                : summaryRequest;
-            const [summaryMetrics, chartMetrics] = await Promise.all([summaryRequest, filteredRequest]);
-            if (!summaryMetrics || !chartMetrics) return;
+            const metrics = await requestJson(`/api/violations/metrics${filterParams.size ? `?${filterParams.toString()}` : ""}`);
+            if (!metrics) return;
             syncKpiFilterState();
 
-            document.getElementById("metricTotalViolations").textContent = (summaryMetrics.total_violations ?? 0).toLocaleString();
-            document.getElementById("metricPendingViolations").textContent = (summaryMetrics.pending_violations ?? 0).toLocaleString();
-            document.getElementById("metricReviewedViolations").textContent = (summaryMetrics.reviewed_violations ?? 0).toLocaleString();
-            document.getElementById("metricResolvedViolations").textContent = (summaryMetrics.resolved_violations ?? 0).toLocaleString();
+            document.getElementById("metricTotalViolations").textContent = (metrics.total_violations ?? 0).toLocaleString();
+            document.getElementById("metricPendingViolations").textContent = (metrics.pending_violations ?? 0).toLocaleString();
+            document.getElementById("metricReviewedViolations").textContent = (metrics.reviewed_violations ?? 0).toLocaleString();
+            document.getElementById("metricResolvedViolations").textContent = (metrics.resolved_violations ?? 0).toLocaleString();
 
-            const rate = Number(summaryMetrics.resolution_rate ?? 0);
+            const rate = Number(metrics.resolution_rate ?? 0);
             document.getElementById("metricResolutionRate").textContent = `${rate}%`;
             const bar = document.getElementById("metricResolutionBar");
             if (bar) {
@@ -4044,9 +4145,9 @@ async function initViolationMonitoringPage() {
                 bar.parentElement?.setAttribute("aria-valuenow", String(rate));
             }
 
-            if (zoneFilter && zoneFilter.options.length <= 1 && summaryMetrics.available_zones?.length) {
+            if (zoneFilter && zoneFilter.options.length <= 1 && metrics.available_zones?.length) {
                 const currentVal = zoneFilter.value;
-                summaryMetrics.available_zones.forEach((zone) => {
+                metrics.available_zones.forEach((zone) => {
                     const opt = document.createElement("option");
                     opt.value = zone;
                     opt.textContent = zone;
@@ -4056,9 +4157,10 @@ async function initViolationMonitoringPage() {
             }
 
             // Render Charts
-            renderCharts(chartMetrics);
+            renderCharts(metrics);
         } catch (error) {
             console.error("Failed to load violation metrics:", error);
+            setNotice(noticeElm, error.message || "Violation metrics could not be loaded.", true);
         }
     }
 
@@ -4269,6 +4371,14 @@ async function initViolationMonitoringPage() {
 
     async function loadTable() {
         setNotice(noticeElm, "", false);
+        const rangeError = dateRangeError();
+        if (rangeError) {
+            tableBody.innerHTML = `<tr><td colspan="9" class="table-loading-cell">${escapeHtml(rangeError)}</td></tr>`;
+            emptyState.hidden = true;
+            if (filterSummary) filterSummary.textContent = "Correct the date range to view matching records.";
+            setNotice(noticeElm, rangeError, true);
+            return;
+        }
         tableBody.innerHTML = `<tr><td colspan="9" class="table-loading-cell">Loading violation records...</td></tr>`;
 
         try {
