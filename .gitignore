@@ -26,8 +26,12 @@ build/
 !.env.example
 *.pem
 *.key
+*.p12
+*.pfx
 serviceAccount*.json
 firebase-adminsdk*.json
+*service-account*.json
+secrets/
 
 # Databases and vector stores
 *.sqlite
@@ -46,6 +50,9 @@ datasets/
 
 # Backups
 backups/
+*.bak
+*.log
+*.tmp
 
 # OS and editor
 .DS_Store
