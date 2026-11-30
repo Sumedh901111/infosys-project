@@ -6,7 +6,7 @@ services:
     plan: free
 
     # Deploy only milestone1 from the repository
-    rootDir: milestone1
+    rootDir: VigilantAI
 
     # Install Python dependencies
     buildCommand: pip install -r requirements.txt
