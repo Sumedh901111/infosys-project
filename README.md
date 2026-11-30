@@ -1,303 +1,276 @@
 # VigilantAI – AI-Powered Workplace Safety & Document Intelligence
 
-An AI-powered workplace safety and document intelligence platform developed as part of the **Infosys Springboard Internship 7.0**.
+**An AI-powered platform for workplace safety monitoring, document intelligence, and intelligent safety analytics.**
 
-VigilantAI combines computer vision, document processing, semantic search, and generative AI to help organizations monitor workplace safety, manage documents, and retrieve useful information from their knowledge base.
+Developed as part of the **Infosys Springboard Internship 7.0**.
 
-The repository contains two development milestones:
+VigilantAI combines computer vision, document processing, semantic search, generative AI, and workplace analytics to help organizations monitor PPE compliance, analyze safety-related information, and make informed decisions.
 
-- **Milestone 1:** Integrated workplace PPE monitoring and Document Intelligence application.
-- **Milestone 2:** A separate React-based Document Intelligence application with a FastAPI backend.
+The project was developed through four milestones, progressively integrating workplace PPE detection, document intelligence, an AI Safety Assistant, and an analytics dashboard.
+
+---
+
+## Table of Contents
+
+- [VigilantAI – AI-Powered Workplace Safety \& Document Intelligence](#vigilantai--ai-powered-workplace-safety--document-intelligence)
+  - [Table of Contents](#table-of-contents)
+  - [Project Overview](#project-overview)
+  - [Project Objectives](#project-objectives)
+  - [Development Milestones](#development-milestones)
+    - [Milestone 1 – AI-Based PPE Detection](#milestone-1--ai-based-ppe-detection)
+    - [Milestone 2 – Document Intelligence](#milestone-2--document-intelligence)
+    - [Milestone 3 – AI-Powered Safety Assistant](#milestone-3--ai-powered-safety-assistant)
+    - [Milestone 4 – Workplace Safety Analytics Dashboard](#milestone-4--workplace-safety-analytics-dashboard)
+  - [System Architecture](#system-architecture)
+    - [Application Architecture](#application-architecture)
+  - [Technology Stack](#technology-stack)
+  - [Repository Structure](#repository-structure)
+  - [Installation and Setup](#installation-and-setup)
+    - [Prerequisites](#prerequisites)
+    - [1. Clone the Repository](#1-clone-the-repository)
+    - [2. Run Milestone 1 – VigilantAI](#2-run-milestone-1--vigilantai)
+    - [3. Run Milestone 1 Tests](#3-run-milestone-1-tests)
+    - [4. Run Milestone 2 – Separate Document Intelligence Application](#4-run-milestone-2--separate-document-intelligence-application)
+  - [Deployment](#deployment)
+    - [Milestone 1 – Render](#milestone-1--render)
+  - [Security and Data Handling](#security-and-data-handling)
+  - [Limitations](#limitations)
+  - [Future Scope](#future-scope)
+  - [License](#license)
+  - [Acknowledgements](#acknowledgements)
 
 ---
 
 ## Project Overview
 
-Workplace safety monitoring and organizational document management often involve separate tools and manual processes. This project explores how AI can support both workflows through computer vision and intelligent document retrieval.
+Workplace safety management involves monitoring employee compliance with safety regulations, reviewing incidents, and maintaining safety documentation. Traditional approaches can require significant manual effort.
 
-### Key Objectives
+VigilantAI explores how artificial intelligence can support these activities through an integrated platform.
 
-- Detect Personal Protective Equipment (PPE) in workplace images and videos.
-- Identify potential safety violations.
-- Generate reports and support violation review.
-- Manage and process organizational documents.
-- Extract useful information from PDF, DOCX, and TXT files.
-- Enable semantic and keyword-based document search.
-- Provide AI-assisted answers using retrieved information.
-- Support authenticated access and user-specific document ownership.
+The application combines:
+
+- **Computer Vision:** Detecting PPE equipment in workplace images and videos.
+- **Document Intelligence:** Extracting, indexing, and retrieving information from documents.
+- **Generative AI:** Generating contextual safety responses using retrieved information.
+- **Workplace Analytics:** Monitoring safety performance and reviewing violation trends.
+- **Authentication:** Managing authenticated access and user-specific information.
+
+The main application uses FastAPI with a static HTML, CSS, and JavaScript frontend.
 
 ---
 
-## Milestones
+## Project Objectives
 
-<details>
-<summary><strong>Milestone 1 – VigilantAI Workplace Safety & Document Intelligence</strong></summary>
+1. Automate workplace PPE detection using deep learning.
+2. Identify potential safety violations from visual media.
+3. Simplify workplace safety reporting and monitoring.
+4. Extract useful information from organizational documents.
+5. Enable semantic and keyword-based document retrieval.
+6. Build an AI assistant that can use visual analysis and safety documentation.
+7. Provide dashboards and analytics for workplace safety monitoring.
+8. Implement authenticated access and secure document ownership.
 
-### Overview
+---
 
-Milestone 1 is the integrated application combining workplace PPE monitoring with Document Intelligence.
+## Development Milestones
 
-It uses a FastAPI backend and a static HTML, CSS, and JavaScript frontend.
+The integrated VigilantAI application was developed across four milestones.
 
-### Main Features
+### Milestone 1 – AI-Based PPE Detection
 
-**1. AI-Based PPE Detection**
+**Objective:** Develop a computer vision-based workplace safety monitoring application.
+
+**Key Features**
 
 - Upload workplace images and videos.
-- Analyze media using a trained YOLO-based PPE detection model.
-- Detect supported PPE categories, including helmets, gloves, safety vests, boots, and goggles.
-- Review detection results and potential safety violations.
+- Perform PPE detection using a trained YOLOv8 model.
+- Detect supported PPE categories:
+  - Safety helmets
+  - Safety gloves
+  - Safety vests
+  - Safety boots
+  - Safety goggles
+- Identify potential PPE violations.
+- Display visual detection results.
+- Generate safety analysis reports.
+- Provide authenticated access using Firebase.
 
-**2. Safety Monitoring and Reports**
+**Technology:** Python, FastAPI, YOLOv8, OpenCV, Firebase, SQLite, HTML, CSS, JavaScript.
 
-- Review workplace safety analysis.
-- Monitor violation records.
-- View safety-related statistics and analytics.
-- Generate reports for analysis and documentation.
+**Trained Model**
 
-**3. Document Intelligence**
-
-- Upload PDF, DOCX, and UTF-8 TXT documents.
-- Extract and process document content.
-- Organize documents into repositories.
-- Perform semantic and keyword-based searches.
-- Index documents using ChromaDB and Sentence Transformers.
-- Retrieve relevant document chunks with source information.
-
-**4. AI Safety Assistant**
-
-- Combine saved visual analysis with document retrieval.
-- Generate responses using Groq-powered language models.
-- Provide grounded answers with supporting document citations.
-- Distinguish available evidence from insufficient information.
-
-**5. Authentication and Access Control**
-
-- Firebase Authentication.
-- Firebase Admin SDK for backend token verification.
-- User-specific document ownership.
-- Configurable administrator access.
-
-### Technology Stack
-
-| Component | Technology |
-|---|---|
-| Backend | Python, FastAPI |
-| Frontend | HTML, CSS, JavaScript |
-| Object Detection | Ultralytics YOLO |
-| Image and Video Processing | OpenCV |
-| Authentication | Firebase Authentication |
-| Database | SQLite |
-| Vector Database | ChromaDB |
-| Embeddings | Sentence Transformers |
-| AI Integration | Groq |
-| Workflow / AI Orchestration | LangGraph |
-
-### Model
-
-The trained PPE checkpoint is located at:
+The trained PPE checkpoint is maintained at:
 
 `VigilantAI/runs/detect/runs/ppe/vigilantai_ppe/weights/best.pt`
 
-The application selects the checkpoint using the `PPE_MODEL_PATH` environment variable.
+The application uses the `PPE_MODEL_PATH` environment variable to configure the model location.
 
-### Run Milestone 1 Locally
+### Milestone 2 – Document Intelligence
 
-**Prerequisites**
+**Objective:** Introduce intelligent document processing, organization, and information retrieval.
 
-- Python 3.12.16
-- Git
-- Firebase project configuration
-- Groq API key
+**Key Features**
 
-**1. Clone the repository**
+- Upload PDF, DOCX, and UTF-8 TXT documents.
+- Extract text and document content.
+- Organize documents using repositories and categories.
+- Process extracted text into searchable chunks.
+- Generate vector embeddings.
+- Store embeddings using ChromaDB.
+- Perform semantic and keyword-based searches.
+- Retrieve relevant document sections with source references.
+- Filter documents using repository and document metadata.
 
-```bash
-git clone https://github.com/Sumedh901111/infosys-project.git
-cd infosys-project
-```
+**Technology:** Python, FastAPI, PyMuPDF, python-docx, Sentence Transformers, ChromaDB.
 
-**2. Navigate to Milestone 1**
+**Separate Implementation**
 
-```bash
-cd VigilantAI
-```
+The repository also contains a standalone implementation of Document Intelligence under `milestone2/`.
 
-**3. Create and activate a virtual environment**
+This implementation uses:
+- React 19
+- Vite
+- FastAPI
+- ChromaDB
+- Sentence Transformers
 
-```bash
-python3.12 -m venv .venv
-source .venv/bin/activate
-```
+It is maintained separately from the integrated `VigilantAI/` application.
 
-**4. Install dependencies**
+### Milestone 3 – AI-Powered Safety Assistant
 
-```bash
-python -m pip install --upgrade pip
-python -m pip install -r requirements.txt
-```
+**Objective:** Integrate visual PPE analysis with document retrieval to create an AI-powered Safety Assistant.
 
-**5. Configure environment variables**
+**Key Features**
 
-```bash
-cp .env.example .env
-```
+- Combine saved workplace visual analysis with document knowledge retrieval.
+- Answer safety-related questions using indexed documents.
+- Use PPE analysis results as visual evidence.
+- Retrieve relevant safety policies and document sections.
+- Generate contextual responses using a Groq-powered language model.
+- Provide grounded answers with supporting citations.
+- Distinguish available evidence from insufficient information.
+- Orchestrate AI workflows using LangGraph.
 
-Configure the required Firebase and Groq environment variables in `.env`.
+**AI Processing Workflow**
 
-Set `FIREBASE_SA_KEY_PATH` to the location of your Firebase service-account JSON file. Keep this file outside the repository.
+1. Receive a user query and, where applicable, visual input.
+2. Process workplace images using the PPE detection model.
+3. Retrieve relevant information from indexed documents.
+4. Combine available visual and document evidence.
+5. Generate a contextual response using the language model.
+6. Return the answer with supporting information and citations.
 
-**6. Start the application**
+**Technology:** YOLOv8, FastAPI, ChromaDB, Sentence Transformers, LangGraph, Groq, Firebase.
 
-```bash
-uvicorn backend.main:app --reload --host 127.0.0.1 --port 8000
-```
+**Language Model:** `openai/gpt-oss-20b` through Groq.
 
-Open the application:
+### Milestone 4 – Workplace Safety Analytics Dashboard
 
-- Main application: http://127.0.0.1:8000
-- Document Intelligence: http://127.0.0.1:8000/documents
+**Objective:** Develop an analytics dashboard for monitoring workplace safety performance and reviewing PPE violations.
 
-### Run Tests
+**Key Features**
 
-From the `VigilantAI` directory:
+- Interactive workplace safety dashboard.
+- KPI cards displaying safety statistics.
+- Visual representation of workplace safety data.
+- Workplace Zone-based monitoring.
+- PPE violation monitoring.
+- Violation category filtering.
+- Safety performance summaries.
+- Analytical reports and PDF generation.
+- Integration with visual analysis and document intelligence.
+- Improved application organization and deployment configuration.
 
-```bash
-python -m pip install -r requirements-dev.txt
-python -m pytest -q
-```
-
-### Deployment
-
-Milestone 1 is configured for deployment using the repository-root `render.yaml` Blueprint.
-
-Deployment configuration includes:
-
-- Python 3.12.16.
-- `VigilantAI` as the service root.
-- One Uvicorn worker.
-- Production environment configuration.
-- `/api/health/live` as the health-check endpoint.
-
-Required Firebase and Groq environment variables and the Firebase service-account Secret File must be configured in the Render Dashboard.
-
-**Render Free limitations:** The service uses ephemeral storage under `/tmp/vigilantai`. Uploaded files, SQLite data, extracted documents, ChromaDB indexes, and cached models may be lost when the service restarts or sleeps. This deployment is intended for demonstration and testing, not durable production storage.
-
-</details>
+**Technology:** FastAPI, HTML, CSS, JavaScript, SQLite, Firebase, YOLOv8, Chart.js, ReportLab.
 
 ---
 
-<details>
-<summary><strong>Milestone 2 – Document Intelligence Platform</strong></summary>
+## System Architecture
 
-### Overview
-
-Milestone 2 is a separate implementation focused on document management, extraction, processing, and intelligent information retrieval.
-
-Unlike Milestone 1, this milestone uses a React 19 and Vite frontend with a FastAPI backend.
-
-### Main Features
-
-**1. Document Upload**
-
-- Upload PDF, DOCX, and UTF-8 TXT files.
-- Manage uploaded documents.
-- Organize document data for retrieval.
-
-**2. Document Processing**
-
-- Extract text from supported file formats.
-- Process extracted content into smaller chunks.
-- Prepare document content for indexing and search.
-
-**3. Semantic Search**
-
-- Generate text embeddings using Sentence Transformers.
-- Store and retrieve vector representations using ChromaDB.
-- Search for relevant document content using semantic similarity.
-
-**4. Backend API**
-
-- FastAPI-based REST API.
-- Document upload and processing endpoints.
-- Document retrieval and search functionality.
-- Integration between the frontend and backend.
-
-### Technology Stack
-
-| Component | Technology |
-|---|---|
-| Frontend | React 19 |
-| Build Tool | Vite |
-| Backend | Python, FastAPI |
-| Document Processing | PyMuPDF, python-docx |
-| Embeddings | Sentence Transformers |
-| Vector Database | ChromaDB |
-| API Communication | REST APIs |
-
-### Project Structure
+The four milestones progressively extend the integrated VigilantAI application.
 
 ```text
-milestone2/
-├── backend/
-│   ├── main.py
-│   └── ...
-├── frontend/
-│   ├── src/
-│   ├── package.json
-│   └── ...
-├── requirements.txt
-└── ...
+                   VIGILANTAI
+                       |
+          +------------+------------+
+          |            |            |
+      MILESTONE 1  MILESTONE 2  MILESTONE 3
+      PPE Detection Document     AI Safety
+                    Intelligence Assistant
+          |            |            |
+          +------------+------------+
+                       |
+                  MILESTONE 4
+                       |
+              Analytics Dashboard
+              Violation Monitoring
+              Reports and Insights
 ```
 
-### Run Milestone 2 Locally
+### Application Architecture
 
-**Prerequisites**
-
-- Python 3
-- Node.js and npm
-
-**1. Clone the repository**
-
-```bash
-git clone https://github.com/Sumedh901111/infosys-project.git
-cd infosys-project
+```text
+                  USER
+                   |
+                   v
+          Static Web Frontend
+             HTML / CSS / JS
+                   |
+                   v
+             FastAPI Backend
+                   |
+       +-----------+-----------+
+       |           |           |
+       v           v           v
+   PPE Engine   Document    Authentication
+   YOLOv8       Services     Firebase
+       |           |
+       v           v
+   OpenCV       Extraction
+       |           |
+       |           v
+       |        Embeddings
+       |           |
+       |           v
+       |        ChromaDB
+       |           |
+       +-----------+
+             |
+             v
+       AI Safety Assistant
+          LangGraph
+             |
+             v
+        Groq LLM
+             |
+             v
+      Analytics Dashboard
+             |
+             v
+       Reports and Insights
 ```
 
-**2. Start the backend**
+---
 
-```bash
-cd milestone2
-python3 -m venv .venv
-source .venv/bin/activate
-python -m pip install --upgrade pip
-python -m pip install -r requirements.txt
-python -m uvicorn backend.main:app --reload --host 127.0.0.1 --port 8000
-```
+## Technology Stack
 
-The backend runs at:
-
-http://127.0.0.1:8000
-
-**3. Start the frontend**
-
-Open another terminal from the repository root:
-
-```bash
-cd infosys-project/milestone2/frontend
-npm ci
-npm run dev
-```
-
-The Vite frontend runs at:
-
-http://localhost:5173
-
-The frontend communicates with the local FastAPI backend.
-
-**Note:** Milestone 2 stores uploaded documents, extracted content, and vector index data locally. Protect and back up important files.
-
-</details>
+| Category | Technologies |
+|---|---|
+| Programming Language | Python, JavaScript |
+| Backend | FastAPI |
+| Frontend – Main Application | HTML, CSS, JavaScript |
+| Frontend – Separate Milestone 2 | React 19, Vite |
+| Computer Vision | YOLOv8, OpenCV |
+| Authentication | Firebase Authentication, Firebase Admin SDK |
+| Database | SQLite |
+| Vector Database | ChromaDB |
+| Embeddings | Sentence Transformers |
+| Document Processing | PyMuPDF, python-docx |
+| AI Orchestration | LangGraph |
+| Generative AI | Groq, GPT-OSS 20B |
+| Analytics | Chart.js |
+| Report Generation | ReportLab |
+| Deployment | Render |
 
 ---
 
@@ -306,85 +279,236 @@ The frontend communicates with the local FastAPI backend.
 ```text
 infosys-project/
 │
-├── VigilantAI/
-│   ├── backend/
+├── VigilantAI/                         # Main integrated application
+│   │
+│   ├── backend/                        # FastAPI backend
 │   │   ├── main.py
-│   │   └── services/
-│   ├── frontend/
-│   ├── runs/
+│   │   └── services/                   # Application services
+│   │
+│   ├── frontend/                       # HTML, CSS, JavaScript
+│   │
+│   ├── runs/                           # Trained PPE model
 │   │   └── detect/
 │   │       └── runs/
 │   │           └── ppe/
 │   │               └── vigilantai_ppe/
 │   │                   └── weights/
 │   │                       └── best.pt
+│   │
 │   ├── requirements.txt
 │   ├── requirements-dev.txt
 │   ├── .env.example
 │   └── README.md
 │
-├── milestone2/
-│   ├── backend/
-│   ├── frontend/
+├── milestone2/                         # Separate Document Intelligence app
+│   │
+│   ├── backend/                        # FastAPI backend
+│   ├── frontend/                       # React 19 + Vite
 │   └── requirements.txt
 │
-├── render.yaml
-├── LICENSE
-└── README.md
+├── render.yaml                         # Render deployment Blueprint
+├── LICENSE                             # MIT License
+└── README.md                           # Main project documentation
 ```
 
-*Generated files, local virtual environments, uploads, and other runtime data are not necessarily tracked in Git.*
+Generated files, local datasets, virtual environments, uploaded documents, and runtime databases may be excluded from Git.
+
+---
+
+## Installation and Setup
+
+### Prerequisites
+
+- Git
+- Python 3.12.16 for Milestone 1
+- Python 3 for Milestone 2
+- Node.js and npm for the Milestone 2 frontend
+- Firebase project
+- Groq API key for AI-powered responses
+
+### 1. Clone the Repository
+
+```bash
+git clone https://github.com/Sumedh901111/infosys-project.git
+cd infosys-project
+```
+
+### 2. Run Milestone 1 – VigilantAI
+
+Navigate to the application directory:
+
+```bash
+cd VigilantAI
+```
+
+Create a virtual environment:
+
+```bash
+python3.12 -m venv .venv
+source .venv/bin/activate
+```
+
+Install dependencies:
+
+```bash
+python -m pip install --upgrade pip
+python -m pip install -r requirements.txt
+```
+
+Configure environment variables:
+
+```bash
+cp .env.example .env
+```
+
+Configure Firebase and Groq settings in `.env`.
+
+Set `FIREBASE_SA_KEY_PATH` to a Firebase service-account JSON file stored outside the repository.
+
+Start the application:
+
+```bash
+uvicorn backend.main:app --reload --host 127.0.0.1 --port 8000
+```
+
+Access the application:
+
+- Main application: http://127.0.0.1:8000
+- Document Intelligence: http://127.0.0.1:8000/documents
+
+### 3. Run Milestone 1 Tests
+
+From the `VigilantAI/` directory:
+
+```bash
+python -m pip install -r requirements-dev.txt
+python -m pytest -q
+```
+
+### 4. Run Milestone 2 – Separate Document Intelligence Application
+
+Open a new terminal from the repository root.
+
+Start the backend:
+
+```bash
+cd milestone2
+python3 -m venv .venv
+source .venv/bin/activate
+python -m pip install -r requirements.txt
+python -m uvicorn backend.main:app --reload --host 127.0.0.1 --port 8000
+```
+
+Open another terminal from the repository root and start the frontend:
+
+```bash
+cd milestone2/frontend
+npm ci
+npm run dev
+```
+
+Access the frontend at:
+
+http://localhost:5173
+
+The frontend communicates with the FastAPI backend running at:
+
+http://127.0.0.1:8000
+
+---
+
+## Deployment
+
+### Milestone 1 – Render
+
+The repository-root `render.yaml` configures the Render Blueprint for the `VigilantAI/` application.
+
+Deployment configuration includes:
+
+- Python 3.12.16.
+- `VigilantAI` as the service root.
+- One Uvicorn worker.
+- Production environment settings.
+- `/api/health/live` as the health-check endpoint.
+- Configurable PPE model path.
+
+Configure the following environment variables and Firebase Secret File in the Render Dashboard:
+
+- `FIREBASE_SA_KEY_PATH`
+- `FIREBASE_ADMIN_EMAIL`
+- `FIREBASE_ADMIN_UID` (optional)
+- `FIREBASE_WEB_API_KEY`
+- `FIREBASE_AUTH_DOMAIN`
+- `FIREBASE_PROJECT_ID`
+- `GROQ_API_KEY`
+
+The Firebase service-account JSON must be uploaded as a Render Secret File. Never store private credentials in the repository or deployment configuration.
+
+**Render Free limitations**
+
+The current deployment configuration uses ephemeral storage under `/tmp/vigilantai`.
+
+The following data may be lost when the service restarts or sleeps:
+
+- SQLite database
+- Uploaded images and videos
+- Uploaded documents
+- Extracted document content
+- ChromaDB vector indexes
+- Generated annotations and reports
+- Cached machine-learning models
+
+This configuration is intended for demonstration and testing rather than durable production storage.
 
 ---
 
 ## Security and Data Handling
 
-Security is important because workplace images, videos, and organizational documents may contain sensitive information.
-
-- Never commit `.env` files, API keys, private keys, or Firebase service-account credentials.
-- Keep service-account JSON files outside the repository.
-- Do not commit local virtual environments or generated runtime data.
-- Firebase ID tokens are verified by the Milestone 1 backend.
-- User ownership is derived from verified authentication identity.
-- Uploaded documents and workplace media should be handled as sensitive data.
-- Back up important databases, uploaded documents, and vector indexes.
+- Keep `.env` files and API keys out of Git.
+- Never commit Firebase service-account credentials or private keys.
+- Keep local credentials outside the repository.
+- Do not commit virtual environments or generated runtime files.
+- Verify Firebase ID tokens on the backend.
+- Derive user ownership from verified authentication identity.
+- Treat workplace media and uploaded documents as sensitive information.
+- Back up important databases, documents, and vector indexes.
 
 ---
 
-## Important Third-Party Licensing Notice
+## Limitations
 
-This repository includes integrations and dependencies developed by third parties.
-
-The repository's MIT License applies to the project code covered by that license. It does not automatically change the licenses of third-party libraries, pretrained models, trained weights, or datasets.
-
-Check the applicable licenses and attribution requirements before redistributing those components.
+- PPE detection accuracy depends on image quality, camera angle, lighting, and model performance.
+- The model can only identify the PPE classes it was trained to recognize.
+- Image-only PDFs require OCR, which is not performed by the current document extraction workflow.
+- AI-generated answers depend on the quality and availability of retrieved evidence.
+- Render Free storage is ephemeral and unsuitable for retaining important application data.
+- The standalone Milestone 2 implementation and integrated VigilantAI application are maintained separately.
 
 ---
 
 ## Future Scope
 
-Potential improvements include:
-
-- Improved PPE detection accuracy and evaluation.
-- More advanced workplace safety analytics.
-- Real-time video monitoring.
+- Real-time CCTV-based workplace monitoring.
+- Improved PPE detection accuracy and model evaluation.
+- Advanced workplace safety analytics.
+- Persistent cloud storage.
 - Improved document retrieval and ranking.
-- More comprehensive AI-assisted safety reporting.
-- Persistent cloud storage and scalable deployment.
-- Better monitoring, logging, and access control.
+- More comprehensive safety-policy analysis.
+- Enhanced reporting and notification systems.
+- Scalable production deployment.
 
 ---
 
 ## License
 
-This project is distributed under the [MIT License](LICENSE).
+This repository includes a root [MIT License](LICENSE).
 
-Third-party dependencies, models, and datasets remain subject to their respective licenses.
+The MIT License applies to the project code covered by that license. Third-party libraries, models, pretrained weights, and datasets remain subject to their respective licenses and attribution requirements.
 
 ---
 
 ## Acknowledgements
 
-Developed as part of the **Infosys Springboard Internship 7.0** project.
+Developed as part of the **Infosys Springboard Internship 7.0**.
 
-**Repository:** [Sumedh901111/infosys-project](https://github.com/Sumedh901111/infosys-project)
+**GitHub Repository:** [Sumedh901111/infosys-project](https://github.com/Sumedh901111/infosys-project)
